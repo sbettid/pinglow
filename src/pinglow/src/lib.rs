@@ -6,7 +6,7 @@ use chrono::{DateTime, Local, Utc};
 use html_escape::encode_safe;
 use k8s_openapi::api::core::v1::Secret;
 use kube::{Api, Client};
-use log::error;
+use log::{error, trace};
 use tokio_postgres::Client as PostgresClient;
 
 use crate::{
@@ -216,7 +216,21 @@ pub async fn process_check_result(
     http_client: &reqwest::Client,
 ) -> Result<(), Error> {
     // Write result to DB
-    result.write_to_db(db_client.clone()).await?;
+    match result.write_to_db(db_client.clone()).await {
+        Ok(_) => {
+            trace!("Check result written to DB");
+        }
+        Err(e) => {
+            if let Some(code) = e.code() {
+                if code == &tokio_postgres::error::SqlState::UNIQUE_VIOLATION {
+                    // This is a duplicate result, we can ignore it
+                    trace!("Duplicate check result, ignoring");
+                    return Ok(());
+                }
+            }
+            return Err(Error::from(e));
+        }
+    };
 
     // Send result to telegram channels
     if result.status != CheckResultStatus::Ok

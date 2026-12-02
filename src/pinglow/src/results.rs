@@ -37,7 +37,9 @@ pub async fn run(redis_client: RedisClient, postgres_client: Arc<Client>) -> Res
             match res {
                 Ok(Some((id, result))) => {
                     // Process the result
-                    process_check_result(result, None, &postgres_client, &http_client).await?;
+                    if let Err(e) = process_check_result(result, None, &postgres_client, &http_client).await {
+                        error!("Error processing check result: {e}");
+                    }
 
                     // Ack in redis
                     redis::cmd("XACK")
