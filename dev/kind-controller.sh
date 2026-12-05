@@ -104,8 +104,14 @@ export DB_USER="${DB_USER:-pinglow}"
 export DB_USER_PASSWORD="${DB_USER_PASSWORD:-pinglow}"
 export DB="${DB:-pinglow}"
 export REDIS_PASSWORD="${REDIS_PASSWORD:-pinglow}"
+export REDIS_RUNNER_PASSWORD="${REDIS_RUNNER_PASSWORD:-pinglow-runner}"
 export KC_BOOTSTRAP_ADMIN_USERNAME="${KC_BOOTSTRAP_ADMIN_USERNAME:-admin}"
 export KC_BOOTSTRAP_ADMIN_PASSWORD="${KC_BOOTSTRAP_ADMIN_PASSWORD:-admin}"
+if [[ "$REDIS_PASSWORD" == "$REDIS_RUNNER_PASSWORD" ]]; then
+  echo "Controller and runner Redis passwords must be different." >&2
+  exit 1
+fi
+
 kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" \
   create secret generic pinglow-dev-dependencies \
   --from-literal=DB_USER="$DB_USER" \
@@ -116,6 +122,11 @@ kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" \
   --from-literal=REDIS_PASSWORD="$REDIS_PASSWORD" \
   --from-literal=KC_BOOTSTRAP_ADMIN_USERNAME="$KC_BOOTSTRAP_ADMIN_USERNAME" \
   --from-literal=KC_BOOTSTRAP_ADMIN_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" \
+  --dry-run=client -o yaml | \
+  kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" apply -f -
+kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" \
+  create secret generic pinglow-dev-dependencies-runner-redis-password \
+  --from-literal=REDIS_PASSWORD="$REDIS_RUNNER_PASSWORD" \
   --dry-run=client -o yaml | \
   kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" apply -f -
 
@@ -152,6 +163,7 @@ helm template pinglow-dev-dependencies "$ROOT_DIR/charts/pinglow" \
   --show-only templates/timescaledb-statefulset.yaml \
   --show-only templates/timescaledb-service.yaml \
   --set-string redis.secretName=pinglow-dev-dependencies \
+  --set-string runner.redis.secretName=pinglow-dev-dependencies-runner-redis-password \
   --set redis.persistence.enabled=false \
   --set timescaledb.enabled=true \
   --set timescaledb.persistence.enabled=false \
@@ -248,9 +260,10 @@ echo "Starting the local dev-host agent for the script and built-in collector ex
 echo "Start the frontend separately with: cd $ROOT_DIR/../pinglow-frontend/client && npm run dev"
 
 cargo build -p pinglow-executor --bin pinglow-check-launcher
-cargo run -p pinglow-runner &
+REDIS_USERNAME=pinglow-runner REDIS_PASSWORD="$REDIS_RUNNER_PASSWORD" \
+  cargo run -p pinglow-runner &
 RUNNER_PID=$!
-cargo run -p pinglow &
+REDIS_USERNAME=pinglow-controller cargo run -p pinglow &
 CONTROLLER_PID=$!
 
 for _ in {1..120}; do
