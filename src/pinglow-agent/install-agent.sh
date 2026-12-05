@@ -21,6 +21,21 @@ sudo_run() {
   sudo -n "$@"
 }
 
+if [[ $# -gt 1 ]]; then
+  die "usage: $0 [--rotate-api-key]"
+fi
+rotate_api_key=false
+case "${1:-}" in
+  "")
+    ;;
+  --rotate-api-key)
+    rotate_api_key=true
+    ;;
+  *)
+    die "usage: $0 [--rotate-api-key]"
+    ;;
+esac
+
 for command in cut getent install mktemp setfacl sudo systemctl useradd; do
   require_command "$command"
 done
@@ -80,22 +95,58 @@ case "$config_state" in
     ;;
 esac
 
-tmp_key="$(mktemp)"
+key_state="$(
+  sudo_run sh -c '
+    if [ -L "$1" ]; then
+      printf symlink
+    elif [ -f "$1" ] && [ -s "$1" ]; then
+      printf valid
+    elif [ -f "$1" ]; then
+      printf empty
+    elif [ -e "$1" ]; then
+      printf other
+    else
+      printf missing
+    fi
+  ' sh "$KEY_PATH"
+)" || die "could not check the existing agent API key: $KEY_PATH"
+
+case "$key_state" in
+  valid)
+    if [[ "$rotate_api_key" == true ]]; then
+      echo "Existing API key found; it will be replaced."
+    else
+      echo "Existing API key found; it will be preserved."
+    fi
+    ;;
+  missing|empty)
+    ;;
+  *)
+    die "existing agent API key is not a regular file: $KEY_PATH"
+    ;;
+esac
+
+tmp_key=""
 tmp_config=""
 cleanup() {
-  rm -f -- "$tmp_key"
+  if [[ -n "$tmp_key" ]]; then
+    rm -f -- "$tmp_key"
+  fi
   if [[ -n "$tmp_config" ]]; then
     rm -f -- "$tmp_config"
   fi
 }
 trap cleanup EXIT
 
-read -r -s -p "Agent API key: " api_key || die "could not read the API key"
-printf '\n'
-[[ -n "$api_key" ]] || die "API key must not be empty"
-printf '%s' "$api_key" > "$tmp_key"
-unset api_key
-[[ -s "$tmp_key" ]] || die "API key input was empty"
+if [[ "$key_state" != valid || "$rotate_api_key" == true ]]; then
+  tmp_key="$(mktemp)"
+  read -r -s -p "Agent API key: " api_key || die "could not read the API key"
+  printf '\n'
+  [[ -n "$api_key" ]] || die "API key must not be empty"
+  printf '%s' "$api_key" > "$tmp_key"
+  unset api_key
+  [[ -s "$tmp_key" ]] || die "API key input was empty"
+fi
 
 yaml_quote() {
   local value="$1"
@@ -159,7 +210,12 @@ else
   sudo_run chown root:root "$CONFIG_PATH"
   sudo_run chmod 0644 "$CONFIG_PATH"
 fi
-sudo_run install -o root -g root -m 0600 "$tmp_key" "$KEY_PATH"
+if [[ -n "$tmp_key" ]]; then
+  sudo_run install -o root -g root -m 0600 "$tmp_key" "$KEY_PATH"
+else
+  sudo_run chown root:root "$KEY_PATH"
+  sudo_run chmod 0600 "$KEY_PATH"
+fi
 sudo_run setfacl -m u:pinglow-agent:r "$KEY_PATH"
 sudo_run install -o root -g root -m 0644 "$SCRIPT_DIR/pinglow-agent.service" \
   "$SERVICE_PATH"
