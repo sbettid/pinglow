@@ -221,7 +221,12 @@ sudo_run install -o root -g root -m 0644 "$SCRIPT_DIR/pinglow-agent.service" \
   "$SERVICE_PATH"
 
 sudo_run systemctl daemon-reload
-sudo_run systemctl enable --now pinglow-agent
+if [[ "$first_install" == true ]]; then
+  sudo_run systemctl enable --now pinglow-agent
+else
+  sudo_run systemctl enable pinglow-agent
+  sudo_run systemctl restart pinglow-agent
+fi
 
 echo "Pinglow agent installed and started."
 echo "Configuration: $CONFIG_PATH"
