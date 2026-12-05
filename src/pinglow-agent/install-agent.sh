@@ -28,11 +28,11 @@ done
 [[ "$EUID" -ne 0 ]] || die "run this script as your regular user, not as root"
 [[ -t 0 ]] || die "run this installer interactively to enter configuration and the API key securely"
 
-sudo -A -v
+sudo -v
 
 first_install=false
 config_state="$(
-  sudo -A sh -c '
+  sudo sh -c '
     if [ -L "$1" ]; then
       printf symlink
     elif [ -f "$1" ]; then
@@ -120,10 +120,10 @@ fi
 [[ -x "$nologin" ]] || die "could not find nologin shell at /usr/sbin/nologin or /sbin/nologin"
 
 if ! getent passwd pinglow-agent >/dev/null; then
-  sudo -A useradd -r -U -d /var/lib/pinglow-agent -s "$nologin" -m pinglow-agent
+  sudo useradd -r -U -d /var/lib/pinglow-agent -s "$nologin" -m pinglow-agent
 fi
 if ! getent passwd pinglow-check >/dev/null; then
-  sudo -A useradd -r -U -M -d /nonexistent -s "$nologin" pinglow-check
+  sudo useradd -r -U -M -d /nonexistent -s "$nologin" pinglow-check
 fi
 
 agent_uid="$(getent passwd pinglow-agent | cut -d: -f3)"
@@ -140,26 +140,26 @@ check_group_gid="$(getent group pinglow-check | cut -d: -f3)"
 [[ "$agent_gid" == "$agent_group_gid" && "$check_gid" == "$check_group_gid" ]] \
   || die "agent and Check accounts must use their matching private groups"
 
-sudo -A install -d -o root -g pinglow-agent -m 0750 /etc/pinglow-agent
-sudo -A install -d -o pinglow-agent -g pinglow-agent -m 0750 \
+sudo install -d -o root -g pinglow-agent -m 0750 /etc/pinglow-agent
+sudo install -d -o pinglow-agent -g pinglow-agent -m 0750 \
   /var/lib/pinglow-agent/checks
-sudo -A install -o root -g root -m 0755 "$SCRIPT_DIR/pinglow-agent" \
+sudo install -o root -g root -m 0755 "$SCRIPT_DIR/pinglow-agent" \
   "$INSTALL_BIN_PATH/pinglow-agent"
-sudo -A install -o root -g pinglow-agent -m 0750 \
+sudo install -o root -g pinglow-agent -m 0750 \
   "$SCRIPT_DIR/pinglow-check-launcher" "$INSTALL_BIN_PATH/pinglow-check-launcher"
 if [[ "$first_install" == true ]]; then
-  sudo -A install -o root -g root -m 0644 "$tmp_config" "$CONFIG_PATH"
+  sudo install -o root -g root -m 0644 "$tmp_config" "$CONFIG_PATH"
 else
-  sudo -A chown root:root "$CONFIG_PATH"
-  sudo -A chmod 0644 "$CONFIG_PATH"
+  sudo chown root:root "$CONFIG_PATH"
+  sudo chmod 0644 "$CONFIG_PATH"
 fi
-sudo -A install -o root -g root -m 0600 "$tmp_key" "$KEY_PATH"
-sudo -A setfacl -m u:pinglow-agent:r "$KEY_PATH"
-sudo -A install -o root -g root -m 0644 "$SCRIPT_DIR/pinglow-agent.service" \
+sudo install -o root -g root -m 0600 "$tmp_key" "$KEY_PATH"
+sudo setfacl -m u:pinglow-agent:r "$KEY_PATH"
+sudo install -o root -g root -m 0644 "$SCRIPT_DIR/pinglow-agent.service" \
   "$SERVICE_PATH"
 
-sudo -A systemctl daemon-reload
-sudo -A systemctl enable --now pinglow-agent
+sudo systemctl daemon-reload
+sudo systemctl enable --now pinglow-agent
 
 echo "Pinglow agent installed and started."
 echo "Configuration: $CONFIG_PATH"
