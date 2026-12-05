@@ -61,6 +61,7 @@ npm run dev
 Open `http://localhost:5173` and sign in using Keycloak user `dev` / `dev`.
 The local Keycloak client uses issuer `http://localhost:8081/realms/pinglow`
 and redirect URI `http://localhost:5173/api/auth/callback`. The local
-development dependency credentials are `pinglow` / `pinglow` for the database
-and Redis, and `admin` / `admin` for the Keycloak admin account. These
-credentials are for local development only.
+development dependency credentials are `pinglow` / `pinglow` for the database and controller Redis.
+The helper uses a separate runner Redis password, `pinglow-runner` by default;
+override it with `REDIS_RUNNER_PASSWORD`. Keycloak's admin credentials are
+`admin` / `admin`. These credentials are for local development only.
