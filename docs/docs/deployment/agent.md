@@ -70,6 +70,12 @@ The script prompts for the API key without echoing it, then uses `sudo` to creat
 
 On subsequent runs the script preserves the existing agent configuration, prompts for the API key again, and updates the binaries and service. It does not modify existing service accounts. To change the agent configuration, edit `/etc/pinglow-agent/agent.yaml` yourself.
 
+Check the installed agent version with:
+
+```bash
+/usr/local/bin/pinglow-agent -v
+```
+
 ### 3. Manual installation
 
 If you prefer not to use the installer, or need to adapt the process for your distribution, follow these steps from the extracted archive directory.
