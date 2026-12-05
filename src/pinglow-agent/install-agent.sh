@@ -32,7 +32,9 @@ done
 [[ "$EUID" -ne 0 ]] || die "run this script as your regular user, not as root"
 [[ -t 0 ]] || die "run this installer interactively to enter configuration and the API key securely"
 
-sudo -v
+if ! sudo -n true 2>/dev/null; then
+  sudo -v
+fi
 
 first_install=false
 config_state="$(
