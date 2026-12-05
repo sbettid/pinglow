@@ -28,31 +28,51 @@ done
 [[ "$EUID" -ne 0 ]] || die "run this script as your regular user, not as root"
 [[ -t 0 ]] || die "run this installer interactively to enter configuration and the API key securely"
 
+sudo -A -v
+
 first_install=false
-if [[ -e "$CONFIG_PATH" || -L "$CONFIG_PATH" ]]; then
-  [[ -f "$CONFIG_PATH" && ! -L "$CONFIG_PATH" ]] \
-    || die "existing agent configuration is not a regular file: $CONFIG_PATH"
-  echo "Existing agent configuration found; it will be preserved."
-else
-  first_install=true
-  read -r -p "Agent ID [nas]: " agent_id
-  agent_id="${agent_id:-nas}"
+config_state="$(
+  sudo -A sh -c '
+    if [ -L "$1" ]; then
+      printf symlink
+    elif [ -f "$1" ]; then
+      printf regular
+    elif [ -e "$1" ]; then
+      printf other
+    else
+      printf missing
+    fi
+  ' sh "$CONFIG_PATH"
+)" || die "could not check the existing agent configuration: $CONFIG_PATH"
 
-  read -r -p "Controller HTTPS URL: " controller_url
-  [[ "$controller_url" == https://?* && "$controller_url" != *[$' \t\n']* ]] \
-    || die "controller URL must be an HTTPS URL without whitespace"
+case "$config_state" in
+  regular)
+    echo "Existing agent configuration found; it will be preserved."
+    ;;
+  missing)
+    first_install=true
+    read -r -p "Agent ID [nas]: " agent_id
+    agent_id="${agent_id:-nas}"
 
-  read -r -p "Allowed Check names (comma-separated): " check_list
-  [[ -n "$check_list" ]] || die "at least one allowed Check is required"
-  IFS=',' read -r -a checks <<< "$check_list"
-  for index in "${!checks[@]}"; do
-    check="${checks[$index]}"
-    check="${check#"${check%%[![:space:]]*}"}"
-    check="${check%"${check##*[![:space:]]}"}"
-    [[ -n "$check" ]] || die "allowed Check names must not be empty"
-    checks[$index]="$check"
-  done
-fi
+    read -r -p "Controller HTTPS URL: " controller_url
+    [[ "$controller_url" == https://?* && "$controller_url" != *[$' \t\n']* ]] \
+      || die "controller URL must be an HTTPS URL without whitespace"
+
+    read -r -p "Allowed Check names (comma-separated): " check_list
+    [[ -n "$check_list" ]] || die "at least one allowed Check is required"
+    IFS=',' read -r -a checks <<< "$check_list"
+    for index in "${!checks[@]}"; do
+      check="${checks[$index]}"
+      check="${check#"${check%%[![:space:]]*}"}"
+      check="${check%"${check##*[![:space:]]}"}"
+      [[ -n "$check" ]] || die "allowed Check names must not be empty"
+      checks[$index]="$check"
+    done
+    ;;
+  *)
+    die "existing agent configuration is not a regular file: $CONFIG_PATH"
+    ;;
+esac
 
 tmp_key="$(mktemp)"
 tmp_config=""
@@ -70,8 +90,6 @@ printf '\n'
 printf '%s' "$api_key" > "$tmp_key"
 unset api_key
 [[ -s "$tmp_key" ]] || die "API key input was empty"
-
-sudo -A -v
 
 yaml_quote() {
   local value="$1"
