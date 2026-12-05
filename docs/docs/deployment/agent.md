@@ -66,9 +66,9 @@ From the extracted archive directory, run:
 bash ./install-agent.sh
 ```
 
-The script prompts for the API key without echoing it, then uses `sudo` to create the service accounts, install the binaries and systemd unit, write the key with restrictive permissions and an ACL for `pinglow-agent`, and enable and start the service. On a first install, it also prompts for the agent ID, controller URL, and allowed Check names. Review the prompts and ensure the allowed names match Checks authorized for that agent.
+Run the installer as your regular user, not with `sudo`; it first checks whether non-interactive `sudo` already works, then authenticates once in the terminal if needed. Privileged operations reuse that authorization. If the sudo timestamp expires before installation finishes, the installer fails without prompting again; rerun it to authenticate. It checks for existing configuration and API-key files with elevated permissions, so root-owned, unreadable files are preserved instead of mistaken for a first install. The API key is requested without echoing only when no non-empty key exists. On a first install, the script also prompts for the agent ID, controller URL, and allowed Check names. Review the prompts and ensure the allowed names match Checks authorized for that agent.
 
-On subsequent runs the script preserves the existing agent configuration, prompts for the API key again, and updates the binaries and service. It does not modify existing service accounts. To change the agent configuration, edit `/etc/pinglow-agent/agent.yaml` yourself.
+On subsequent runs the script preserves the existing configuration and API key, updates the binaries and service unit, and restarts the agent service. To rotate the API key, run `bash ./install-agent.sh --rotate-api-key`; it prompts for the replacement without echoing it. The installer does not modify existing service accounts. To change the agent configuration, edit `/etc/pinglow-agent/agent.yaml` yourself.
 
 ### 3. Manual installation
 
