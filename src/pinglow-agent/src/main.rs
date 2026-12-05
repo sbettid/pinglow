@@ -51,13 +51,18 @@ struct AgentResult {
 #[tokio::main]
 async fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let config_path = std::env::args()
+    let argument = std::env::args_os()
         .nth(1)
         .ok_or_else(|| anyhow::anyhow!("Usage: pinglow-agent <config.yaml>"))?;
+    if argument == "-v" || argument == "--version" {
+        println!("pinglow-agent {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let config_path = PathBuf::from(argument);
     let config: AgentConfig = serde_yaml::from_slice(
-        &fs::read(&config_path).with_context(|| format!("reading {config_path}"))?,
+        &fs::read(&config_path).with_context(|| format!("reading {}", config_path.display()))?,
     )
-    .with_context(|| format!("parsing {config_path}"))?;
+    .with_context(|| format!("parsing {}", config_path.display()))?;
 
     validate_config(&config)?;
     initialize_check_workspaces(
