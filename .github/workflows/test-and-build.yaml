@@ -252,10 +252,20 @@ jobs:
     permissions:
       contents: write
       packages: write
+      pull-requests: read
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Generate release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python .github/scripts/generate-release-notes.py release-notes.md
 
       - name: Set release versions
         run: |
@@ -327,4 +337,4 @@ jobs:
             chart-packages/pinglow-*.tgz \
             release-assets/packages/pinglow-agent-*.tar.gz \
             release-assets/packages/SHA256SUMS \
-            --generate-notes
+            --notes-file release-notes.md

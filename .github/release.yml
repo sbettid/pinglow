@@ -1,4 +1,8 @@
 changelog:
+  exclude:
+    authors:
+      - renovate[bot]
+      - renovate-bot
   categories:
     - title: 🚀 Features
       labels:
