@@ -30,7 +30,7 @@ spec:
               {
                 printf 'user default off\n'
                 printf 'user pinglow-controller on #%s ~* +@all\n' "$controller_password_hash"
-                printf 'user pinglow-runner on #%s +client|setinfo (~pinglow:checks +xreadgroup +xautoclaim +xack +xpending) (~pinglow:results +xadd)\n' "$runner_password_hash"
+                printf 'user pinglow-runner on #%s +client|setinfo +ping (~pinglow:checks +xreadgroup +xautoclaim +xack +xpending) (~pinglow:results +xadd)\n' "$runner_password_hash"
               } > /acl/users.acl
               chmod 0444 /acl/users.acl
           securityContext:
