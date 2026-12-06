@@ -161,26 +161,43 @@ async fn agent_next_job(
     }
 
     let consumer = format!("agent-{}", agent.binding);
+    let deadline = Instant::now() + Duration::from_secs(10);
     let initial_target = state.next_target_index.fetch_add(1, Ordering::Relaxed) % streams.len();
-    for offset in 0..streams.len() {
+    'pending: for offset in 0..streams.len() {
         let (target, stream) = &streams[(initial_target + offset) % streams.len()];
-        if let Some((id, fields)) = claim_agent_job(
-            &mut connection,
-            stream,
-            &consumer,
-            &format!("agent/{target}"),
-        )
-        .await
-        .map_err(|error| {
-            log::error!("Failed to recover pending job for agent target {target}: {error}");
-            Status::ServiceUnavailable
-        })? {
-            return agent_job_response(id, fields, target);
+        loop {
+            if Instant::now() >= deadline {
+                break 'pending;
+            }
+
+            let Some((id, fields)) = claim_agent_job(
+                &mut connection,
+                stream,
+                &consumer,
+                &format!("agent/{target}"),
+            )
+            .await
+            .map_err(|error| {
+                log::error!("Failed to recover pending job for agent target {target}: {error}");
+                Status::ServiceUnavailable
+            })?
+            else {
+                break;
+            };
+
+            if let Some(job) = parse_agent_job(&id, fields, target)? {
+                return Ok(Json(job));
+            }
+
+            acknowledge_expired_agent_job(&mut connection, stream, &id, target).await?;
         }
     }
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
+    'poll: loop {
+        if Instant::now() >= deadline {
+            return Err(Status::NoContent);
+        }
+
         let start = state.next_target_index.fetch_add(1, Ordering::Relaxed) % streams.len();
         for offset in 0..streams.len() {
             let (target, stream) = &streams[(start + offset) % streams.len()];
@@ -202,7 +219,12 @@ async fn agent_next_job(
             if let Some(value) = response {
                 let (id, fields) = pinglow_common::redis::parse_stream_payload(value)
                     .ok_or(Status::InternalServerError)?;
-                return agent_job_response(id, fields, target);
+                if let Some(job) = parse_agent_job(&id, fields, target)? {
+                    return Ok(Json(job));
+                }
+
+                acknowledge_expired_agent_job(&mut connection, stream, &id, target).await?;
+                continue 'poll;
             }
         }
 
@@ -213,11 +235,11 @@ async fn agent_next_job(
     }
 }
 
-fn agent_job_response(
-    id: String,
+fn parse_agent_job(
+    id: &str,
     fields: HashMap<String, String>,
     target: &str,
-) -> Result<Json<AgentJob>, Status> {
+) -> Result<Option<AgentJob>, Status> {
     let payload = fields.get("payload").ok_or(Status::InternalServerError)?;
     let mut check: PinglowCheck =
         serde_json::from_str(payload).map_err(|_| Status::InternalServerError)?;
@@ -225,13 +247,43 @@ fn agent_job_response(
         return Err(Status::InternalServerError);
     }
     let expires_at = check.expires_at.ok_or(Status::InternalServerError)?;
+    if expires_at <= Utc::now() {
+        return Ok(None);
+    }
+
     check.telegram_channels.clear();
-    Ok(Json(AgentJob {
-        id,
+    Ok(Some(AgentJob {
+        id: id.to_owned(),
         target: target.to_owned(),
         expires_at,
         check,
     }))
+}
+
+async fn acknowledge_expired_agent_job(
+    connection: &mut redis::aio::MultiplexedConnection,
+    stream: &str,
+    id: &str,
+    target: &str,
+) -> Result<(), Status> {
+    let acknowledged: usize = redis::cmd("XACK")
+        .arg(stream)
+        .arg("agents")
+        .arg(id)
+        .query_async(connection)
+        .await
+        .map_err(|error| {
+            log::error!("Failed to discard expired job {id} for agent target {target}: {error}");
+            Status::ServiceUnavailable
+        })?;
+
+    if acknowledged == 0 {
+        log::debug!("Expired job {id} for agent target {target} was already acknowledged");
+    } else {
+        log::debug!("Discarded expired job {id} for agent target {target}");
+    }
+
+    Ok(())
 }
 
 async fn claim_agent_job(
@@ -1123,6 +1175,53 @@ mod tests {
             resolve_agent_result_target(None, &["nas".to_owned()]),
             Ok("nas".to_owned())
         );
+    }
+
+    fn agent_job_fields(expires_at: DateTime<Utc>, run_on: &str) -> HashMap<String, String> {
+        let check = PinglowCheck {
+            passive: false,
+            script: None,
+            collector: None,
+            interval: Some(60),
+            check_name: "test-check".to_owned(),
+            run_on: run_on.to_owned(),
+            expires_at: Some(expires_at),
+            group_id: None,
+            group_name: None,
+            secrets: None,
+            telegram_channels: vec![],
+            mute_notifications: None,
+            mute_notifications_until: None,
+        };
+        HashMap::from([("payload".to_owned(), serde_json::to_string(&check).unwrap())])
+    }
+
+    #[test]
+    fn expired_agent_jobs_are_not_returned_for_execution() {
+        let fields = agent_job_fields(Utc::now() - chrono::Duration::seconds(1), "agent/nas");
+
+        assert!(parse_agent_job("job-1", fields, "nas").unwrap().is_none());
+    }
+
+    #[test]
+    fn unexpired_agent_jobs_are_returned_for_execution() {
+        let fields = agent_job_fields(Utc::now() + chrono::Duration::seconds(60), "agent/nas");
+
+        let job = parse_agent_job("job-1", fields, "nas").unwrap().unwrap();
+
+        assert_eq!(job.id, "job-1");
+        assert_eq!(job.target, "nas");
+        assert_eq!(job.check.check_name, "test-check");
+    }
+
+    #[test]
+    fn agent_job_target_must_match_stream_target() {
+        let fields = agent_job_fields(Utc::now() + chrono::Duration::seconds(60), "agent/other");
+
+        assert!(matches!(
+            parse_agent_job("job-1", fields, "nas"),
+            Err(Status::InternalServerError)
+        ));
     }
 
     fn test_check(check_name: &str, group_id: Option<&str>) -> Arc<PinglowCheck> {
