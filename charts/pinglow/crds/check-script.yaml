@@ -215,6 +215,15 @@ spec:
                       minLength: 1
                     jsonExpected:
                       type: string
+                    maxResponseBytes:
+                      type: integer
+                      minimum: 1
+                      default: 1048576
+                    blockedCidrs:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
                     paths:
                       type: array
                       items:
@@ -252,7 +261,7 @@ spec:
                       message: "Ping-only fields may only be set for ping collectors."
                     - rule: "self.type != 'http' || has(self.url)"
                       message: "HTTP collectors require url."
-                    - rule: "self.type == 'http' || (!has(self.url) && !has(self.expectedStatus) && !has(self.bodyContains) && !has(self.jsonPath) && !has(self.jsonExpected))"
+                    - rule: "self.type == 'http' || (!has(self.url) && !has(self.expectedStatus) && !has(self.bodyContains) && !has(self.jsonPath) && !has(self.jsonExpected) && !has(self.maxResponseBytes) && !has(self.blockedCidrs))"
                       message: "HTTP-only fields may only be set for HTTP collectors."
                     - rule: "self.type != 'http' || has(self.jsonPath) == has(self.jsonExpected)"
                       message: "HTTP JSON checks require both jsonPath and jsonExpected."

@@ -124,6 +124,8 @@ body.
 | `bodyContains` | No | Literal substring that must occur in the response body. |
 | `jsonPath` | With `jsonExpected` | Object/array path to inspect, for example `services[0].status`. |
 | `jsonExpected` | With `jsonPath` | JSON value expected at `jsonPath`. Plain text is compared as a JSON string; use JSON syntax for numbers, booleans, objects, and arrays. |
+| `maxResponseBytes` | No | Maximum response body size. Defaults to `1048576` (1 MiB). |
+| `blockedCidrs` | No | CIDRs whose resolved destination addresses the check must not contact. |
 
 Text and JSON body checks can be combined with the status check:
 
@@ -147,6 +149,25 @@ collector:
 For a numeric or structured JSON value, write the JSON representation as a
 string, for example `jsonExpected: "3"`, `jsonExpected: "true"`, or
 `jsonExpected: '{"ready":true}'`.
+
+HTTP collectors accept only `http` and `https` URLs and follow at most three
+redirects. Every redirect destination is validated against `blockedCidrs`;
+resolved destination addresses are checked as well. For example:
+
+```yaml
+collector:
+  type: http
+  url: https://status.example.net/api/health
+  maxResponseBytes: 2097152
+  blockedCidrs:
+    - "169.254.169.254/32"
+    - "127.0.0.0/8"
+    - "::1/128"
+```
+
+Blocked CIDRs can restrict addresses that would otherwise be reachable from
+the runner or agent. DNS rebinding cannot be fully eliminated by application
+DNS checks alone; combine this policy with firewall or network policy controls.
 
 JSON-path syntax supports dot-separated object keys and numeric array indexes.
 When both `jsonPath` and `jsonExpected` are omitted, no JSON check is performed.

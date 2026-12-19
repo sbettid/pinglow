@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, ffi::CString, fs, process::Stdio, time::Duratio
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
+use ipnet::IpNet;
 use pinglow_common::{BuiltinCollector, CheckResult, CheckResultStatus, PinglowCheck};
 use tokio::{process::Command, time::timeout};
 
@@ -146,9 +147,7 @@ async fn execute_collector(collector: BuiltinCollector) -> Result<(String, Check
             count,
             timeout_seconds,
         } => {
-            if host.trim().is_empty() || host.chars().any(char::is_whitespace) {
-                bail!("Ping host must be non-empty and contain no whitespace");
-            }
+            validate_ping_host(&host)?;
             if count == 0 {
                 bail!("Ping count must be greater than zero");
             }
@@ -181,17 +180,23 @@ async fn execute_collector(collector: BuiltinCollector) -> Result<(String, Check
             body_contains,
             json_path,
             json_expected,
+            max_response_bytes,
+            blocked_cidrs,
         } => {
-            let response = reqwest::Client::new()
-                .get(&url)
-                .send()
-                .await
-                .with_context(|| format!("HTTP request failed for {url}"))?;
-            let status = response.status();
-            let body = response
-                .text()
-                .await
-                .context("Could not read HTTP response body")?;
+            if max_response_bytes == 0 {
+                bail!("HTTP maxResponseBytes must be greater than zero");
+            }
+            let blocked_cidrs = parse_blocked_cidrs(&blocked_cidrs)?;
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .context("Could not create HTTP client")?;
+            let current =
+                reqwest::Url::parse(&url).with_context(|| format!("Invalid HTTP URL {url}"))?;
+            validate_http_url(&current)?;
+
+            let (status, body) =
+                execute_http_request(&client, &current, &blocked_cidrs, max_response_bytes).await?;
             if status.as_u16() != expected_status {
                 return Ok((
                     format!(
@@ -354,6 +359,122 @@ fn json_path_value<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a s
         current = current.get(&key)?;
     }
     Some(current)
+}
+
+fn validate_ping_host(host: &str) -> Result<()> {
+    if host.trim().is_empty() || host.starts_with('-') || host.chars().any(char::is_whitespace) {
+        bail!("Ping host must be non-empty, not start with '-', and contain no whitespace");
+    }
+    Ok(())
+}
+
+const HTTP_MAX_REDIRECTS: usize = 3;
+
+fn validate_http_url(url: &reqwest::Url) -> Result<()> {
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("HTTP collector only supports http and https URLs");
+    }
+    if url.username() != "" || url.password().is_some() {
+        bail!("HTTP collector URLs must not contain credentials");
+    }
+    if url.host_str().is_none() {
+        bail!("HTTP collector URL must contain a host");
+    }
+    Ok(())
+}
+
+fn parse_blocked_cidrs(cidrs: &[String]) -> Result<Vec<IpNet>> {
+    cidrs
+        .iter()
+        .map(|cidr| cidr.parse().context("Invalid blocked CIDR"))
+        .collect()
+}
+
+async fn check_http_destination(url: &reqwest::Url, blocked_cidrs: &[IpNet]) -> Result<()> {
+    let host = url
+        .host_str()
+        .ok_or_else(|| anyhow!("HTTP collector URL must contain a host"))?;
+    let port = url.port_or_known_default().unwrap_or(80);
+    let addresses = tokio::net::lookup_host((host, port))
+        .await
+        .with_context(|| format!("Could not resolve HTTP host {host}"))?;
+    for address in addresses {
+        if blocked_cidrs
+            .iter()
+            .any(|network| network.contains(&address.ip()))
+        {
+            bail!(
+                "HTTP destination {} resolves to blocked address {}",
+                host,
+                address.ip()
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn execute_http_request(
+    client: &reqwest::Client,
+    initial_url: &reqwest::Url,
+    blocked_cidrs: &[IpNet],
+    max_response_bytes: usize,
+) -> Result<(reqwest::StatusCode, String)> {
+    let mut current = initial_url.clone();
+    for redirect_count in 0..=HTTP_MAX_REDIRECTS {
+        validate_http_url(&current)?;
+        check_http_destination(&current, blocked_cidrs).await?;
+        let response = client
+            .get(current.clone())
+            .send()
+            .await
+            .with_context(|| format!("HTTP request failed for {current}"))?;
+        let status = response.status();
+        if status.is_redirection() {
+            if redirect_count == HTTP_MAX_REDIRECTS {
+                bail!("HTTP request exceeded {} redirects", HTTP_MAX_REDIRECTS);
+            }
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| {
+                    anyhow!("HTTP redirect response did not contain a valid Location header")
+                })?;
+            current = current
+                .join(location)
+                .with_context(|| format!("Invalid HTTP redirect location {location}"))?;
+            continue;
+        }
+
+        if let Some(content_length) = response.content_length() {
+            if content_length > max_response_bytes as u64 {
+                bail!(
+                    "HTTP response exceeded configured {} byte limit",
+                    max_response_bytes
+                );
+            }
+        }
+        let mut body = Vec::new();
+        let mut response = response;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .context("Could not read HTTP response body")?
+        {
+            if body.len().saturating_add(chunk.len()) > max_response_bytes {
+                bail!(
+                    "HTTP response exceeded configured {} byte limit",
+                    max_response_bytes
+                );
+            }
+            body.extend_from_slice(&chunk);
+        }
+        return Ok((
+            status,
+            String::from_utf8(body).context("HTTP response body is not valid UTF-8")?,
+        ));
+    }
+    unreachable!("redirect loop always returns or errors")
 }
 
 fn validate_load_thresholds(warning: f64, critical: f64) -> Result<()> {
@@ -535,6 +656,27 @@ fn metric_label(value: &str) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn ping_hosts_cannot_start_with_dash() {
+        assert!(validate_ping_host("example.com").is_ok());
+        assert!(validate_ping_host("-f").is_err());
+    }
+
+    #[test]
+    fn http_url_validation_restricts_scheme_and_credentials() {
+        assert!(validate_http_url(&reqwest::Url::parse("https://example.com").unwrap()).is_ok());
+        assert!(validate_http_url(&reqwest::Url::parse("ftp://example.com").unwrap()).is_err());
+        assert!(
+            validate_http_url(&reqwest::Url::parse("https://user@example.com").unwrap()).is_err()
+        );
+    }
+
+    #[test]
+    fn blocked_cidrs_parse() {
+        let cidrs = parse_blocked_cidrs(&["127.0.0.0/8".to_owned(), "::1/128".to_owned()]).unwrap();
+        assert_eq!(cidrs.len(), 2);
+    }
 
     #[test]
     fn json_path_resolves_objects_and_arrays() {

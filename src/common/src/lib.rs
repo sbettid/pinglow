@@ -45,6 +45,10 @@ pub enum BuiltinCollector {
         json_path: Option<String>,
         #[serde(default)]
         json_expected: Option<String>,
+        #[serde(default = "default_http_max_response_bytes")]
+        max_response_bytes: usize,
+        #[serde(default)]
+        blocked_cidrs: Vec<String>,
     },
     Disk {
         paths: Vec<String>,
@@ -77,6 +81,10 @@ fn default_ping_timeout_seconds() -> u8 {
 
 fn default_http_status() -> u16 {
     200
+}
+
+fn default_http_max_response_bytes() -> usize {
+    1024 * 1024
 }
 
 fn default_load_period_minutes() -> u8 {
