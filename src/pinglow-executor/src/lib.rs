@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, ffi::CString, fs, process::Stdio, time::Duratio
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
+use ipnet::IpNet;
 use pinglow_common::{BuiltinCollector, CheckResult, CheckResultStatus, PinglowCheck};
 use tokio::{process::Command, time::timeout};
 
@@ -141,6 +142,117 @@ async fn ensure_success(mut command: Command, action: &str) -> Result<()> {
 
 async fn execute_collector(collector: BuiltinCollector) -> Result<(String, CheckResultStatus)> {
     match collector {
+        BuiltinCollector::Ping {
+            host,
+            count,
+            timeout_seconds,
+        } => {
+            validate_ping_host(&host)?;
+            if count == 0 {
+                bail!("Ping count must be greater than zero");
+            }
+            if timeout_seconds == 0 {
+                bail!("Ping timeout must be greater than zero");
+            }
+            let output = Command::new("ping")
+                .args([
+                    "-c",
+                    &count.to_string(),
+                    "-W",
+                    &timeout_seconds.to_string(),
+                    &host,
+                ])
+                .output()
+                .await
+                .context("Ping requires the ping executable to be installed")?;
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let (average_rtt_ms, packet_loss_pct) = parse_ping_metrics(&stdout);
+                let mut metrics = Vec::new();
+                let mut summary = format!("Ping {host}: reachable");
+                if let Some(rtt) = average_rtt_ms {
+                    summary.push_str(&format!(", average RTT {:.3} ms", rtt));
+                    metrics.push(format!("ping_rtt_avg_ms={rtt:.3}"));
+                }
+                if let Some(loss) = packet_loss_pct {
+                    summary.push_str(&format!(", {:.1}% packet loss", loss));
+                    metrics.push(format!("ping_packet_loss_pct={loss:.1}"));
+                }
+                let output = if metrics.is_empty() {
+                    summary
+                } else {
+                    format!("{}|{}", summary, metrics.join(","))
+                };
+                Ok((output, CheckResultStatus::Ok))
+            } else {
+                Ok((
+                    format!("Ping {host}: unreachable"),
+                    CheckResultStatus::Critical,
+                ))
+            }
+        }
+
+        BuiltinCollector::Http {
+            url,
+            expected_status,
+            body_contains,
+            json_path,
+            json_expected,
+            max_response_bytes,
+            blocked_cidrs,
+        } => {
+            if max_response_bytes == 0 {
+                bail!("HTTP maxResponseBytes must be greater than zero");
+            }
+            let blocked_cidrs = parse_blocked_cidrs(&blocked_cidrs)?;
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .context("Could not create HTTP client")?;
+            let current =
+                reqwest::Url::parse(&url).with_context(|| format!("Invalid HTTP URL {url}"))?;
+            validate_http_url(&current)?;
+
+            let (status, body) =
+                execute_http_request(&client, &current, &blocked_cidrs, max_response_bytes).await?;
+            if status.as_u16() != expected_status {
+                return Ok((
+                    format!(
+                        "HTTP {url}: status {} (expected {expected_status})",
+                        status.as_u16()
+                    ),
+                    CheckResultStatus::Critical,
+                ));
+            }
+            if let Some(expected) = body_contains {
+                if !body.contains(&expected) {
+                    return Ok((
+                        format!("HTTP {url}: response body did not contain '{expected}'"),
+                        CheckResultStatus::Critical,
+                    ));
+                }
+            }
+            if let (Some(path), Some(expected)) = (json_path.as_deref(), json_expected.as_deref()) {
+                let json: serde_json::Value =
+                    serde_json::from_str(&body).context("HTTP response body is not valid JSON")?;
+                let actual = json_path_value(&json, &path)
+                    .ok_or_else(|| anyhow!("JSON path '{path}' was not found"))?;
+                let expected: serde_json::Value = serde_json::from_str(expected)
+                    .unwrap_or_else(|_| serde_json::Value::String(expected.to_owned()));
+                if actual != &expected {
+                    return Ok((
+                        format!("HTTP {url}: JSON path '{path}' did not match expected value"),
+                        CheckResultStatus::Critical,
+                    ));
+                }
+            } else if json_path.is_some() || json_expected.is_some() {
+                bail!("HTTP JSON checks require both jsonPath and jsonExpected");
+            }
+            Ok((
+                format!("HTTP {url}: status {}, body checks passed", status.as_u16()),
+                CheckResultStatus::Ok,
+            ))
+        }
         BuiltinCollector::Disk {
             paths,
             exclude_mount_points,
@@ -231,6 +343,187 @@ async fn execute_collector(collector: BuiltinCollector) -> Result<(String, Check
             ))
         }
     }
+}
+
+fn json_path_value<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    let mut current = value;
+    let mut key = String::new();
+
+    for character in path.chars() {
+        match character {
+            '.' => {
+                if !key.is_empty() {
+                    current = current.get(&key)?;
+                    key.clear();
+                }
+            }
+            '[' => {
+                if !key.is_empty() {
+                    current = current.get(&key)?;
+                    key.clear();
+                }
+            }
+            ']' => {
+                if !key.is_empty() {
+                    let array_index: usize = key.parse().ok()?;
+                    current = current.get(array_index)?;
+                    key.clear();
+                }
+            }
+            _ => key.push(character),
+        }
+    }
+    if !key.is_empty() {
+        current = current.get(&key)?;
+    }
+    Some(current)
+}
+
+fn validate_ping_host(host: &str) -> Result<()> {
+    if host.trim().is_empty() || host.starts_with('-') || host.chars().any(char::is_whitespace) {
+        bail!("Ping host must be non-empty, not start with '-', and contain no whitespace");
+    }
+    Ok(())
+}
+
+fn parse_ping_metrics(output: &str) -> (Option<f64>, Option<f64>) {
+    let average_rtt_ms = output.lines().find_map(|line| {
+        if !line.starts_with("rtt ") && !line.starts_with("round-trip ") {
+            return None;
+        }
+        let values = line.split('=').nth(1)?.split_whitespace().next()?;
+        values.split('/').nth(1)?.parse().ok()
+    });
+
+    let packet_loss_pct = output.lines().find_map(|line| {
+        if !line.contains("packet loss") {
+            return None;
+        }
+        line.split(',').find_map(|field| {
+            let field = field.trim();
+            let percentage = field
+                .strip_suffix("% packet loss")
+                .or_else(|| field.strip_suffix("%packet loss"))?;
+            percentage
+                .rsplit_once(' ')
+                .map(|(_, value)| value)
+                .unwrap_or(percentage)
+                .trim()
+                .parse()
+                .ok()
+        })
+    });
+
+    (average_rtt_ms, packet_loss_pct)
+}
+
+const HTTP_MAX_REDIRECTS: usize = 3;
+
+fn validate_http_url(url: &reqwest::Url) -> Result<()> {
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("HTTP collector only supports http and https URLs");
+    }
+    if url.username() != "" || url.password().is_some() {
+        bail!("HTTP collector URLs must not contain credentials");
+    }
+    if url.host_str().is_none() {
+        bail!("HTTP collector URL must contain a host");
+    }
+    Ok(())
+}
+
+fn parse_blocked_cidrs(cidrs: &[String]) -> Result<Vec<IpNet>> {
+    cidrs
+        .iter()
+        .map(|cidr| cidr.parse().context("Invalid blocked CIDR"))
+        .collect()
+}
+
+async fn check_http_destination(url: &reqwest::Url, blocked_cidrs: &[IpNet]) -> Result<()> {
+    let host = url
+        .host_str()
+        .ok_or_else(|| anyhow!("HTTP collector URL must contain a host"))?;
+    let port = url.port_or_known_default().unwrap_or(80);
+    let addresses = tokio::net::lookup_host((host, port))
+        .await
+        .with_context(|| format!("Could not resolve HTTP host {host}"))?;
+    for address in addresses {
+        if blocked_cidrs
+            .iter()
+            .any(|network| network.contains(&address.ip()))
+        {
+            bail!(
+                "HTTP destination {} resolves to blocked address {}",
+                host,
+                address.ip()
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn execute_http_request(
+    client: &reqwest::Client,
+    initial_url: &reqwest::Url,
+    blocked_cidrs: &[IpNet],
+    max_response_bytes: usize,
+) -> Result<(reqwest::StatusCode, String)> {
+    let mut current = initial_url.clone();
+    for redirect_count in 0..=HTTP_MAX_REDIRECTS {
+        validate_http_url(&current)?;
+        check_http_destination(&current, blocked_cidrs).await?;
+        let response = client
+            .get(current.clone())
+            .send()
+            .await
+            .with_context(|| format!("HTTP request failed for {current}"))?;
+        let status = response.status();
+        if status.is_redirection() {
+            if redirect_count == HTTP_MAX_REDIRECTS {
+                bail!("HTTP request exceeded {} redirects", HTTP_MAX_REDIRECTS);
+            }
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| {
+                    anyhow!("HTTP redirect response did not contain a valid Location header")
+                })?;
+            current = current
+                .join(location)
+                .with_context(|| format!("Invalid HTTP redirect location {location}"))?;
+            continue;
+        }
+
+        if let Some(content_length) = response.content_length() {
+            if content_length > max_response_bytes as u64 {
+                bail!(
+                    "HTTP response exceeded configured {} byte limit",
+                    max_response_bytes
+                );
+            }
+        }
+        let mut body = Vec::new();
+        let mut response = response;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .context("Could not read HTTP response body")?
+        {
+            if body.len().saturating_add(chunk.len()) > max_response_bytes {
+                bail!(
+                    "HTTP response exceeded configured {} byte limit",
+                    max_response_bytes
+                );
+            }
+            body.extend_from_slice(&chunk);
+        }
+        return Ok((
+            status,
+            String::from_utf8(body).context("HTTP response body is not valid UTF-8")?,
+        ));
+    }
+    unreachable!("redirect loop always returns or errors")
 }
 
 fn validate_load_thresholds(warning: f64, critical: f64) -> Result<()> {
@@ -412,6 +705,45 @@ fn metric_label(value: &str) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn ping_metrics_are_parsed() {
+        let output = "1 packets transmitted, 1 received, 0% packet loss, time 0ms\nrtt min/avg/max/mdev = 0.026/0.026/0.026/0.000 ms\n";
+        let (rtt, loss) = parse_ping_metrics(output);
+        assert_eq!(rtt, Some(0.026));
+        assert_eq!(loss, Some(0.0));
+    }
+
+    #[test]
+    fn ping_hosts_cannot_start_with_dash() {
+        assert!(validate_ping_host("example.com").is_ok());
+        assert!(validate_ping_host("-f").is_err());
+    }
+
+    #[test]
+    fn http_url_validation_restricts_scheme_and_credentials() {
+        assert!(validate_http_url(&reqwest::Url::parse("https://example.com").unwrap()).is_ok());
+        assert!(validate_http_url(&reqwest::Url::parse("ftp://example.com").unwrap()).is_err());
+        assert!(
+            validate_http_url(&reqwest::Url::parse("https://user@example.com").unwrap()).is_err()
+        );
+    }
+
+    #[test]
+    fn blocked_cidrs_parse() {
+        let cidrs = parse_blocked_cidrs(&["127.0.0.0/8".to_owned(), "::1/128".to_owned()]).unwrap();
+        assert_eq!(cidrs.len(), 2);
+    }
+
+    #[test]
+    fn json_path_resolves_objects_and_arrays() {
+        let json: serde_json::Value =
+            serde_json::from_str(r#"{"services":[{"status":"ok"}]}"#).unwrap();
+        assert_eq!(
+            json_path_value(&json, "services[0].status"),
+            Some(&serde_json::Value::String("ok".to_owned()))
+        );
+    }
 
     #[test]
     fn threshold_boundaries_are_inclusive() {

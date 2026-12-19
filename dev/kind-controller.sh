@@ -307,6 +307,8 @@ controllerUrl: http://127.0.0.1:8000
 apiKeyFile: "$AGENT_KEY_FILE"
 allowedChecks:
   - pinglow-dev-agent-heartbeat
+  - pinglow-dev-host-ping
+  - pinglow-dev-host-http
   - pinglow-dev-host-disk
   - pinglow-dev-host-memory
   - pinglow-dev-host-load

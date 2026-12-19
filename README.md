@@ -6,7 +6,7 @@
 
 <p align="center"><strong>A monitoring engine for Kubernetes.</strong></p>
 
-Pinglow is an open-source monitoring engine for Kubernetes and remote Linux hosts. Describe checks as Kubernetes resources, run scripts or built-in disk/CPU/memory collectors in the cluster or on an allowlisted host agent, and let Pinglow keep track of the results.
+Pinglow is an open-source monitoring engine for Kubernetes and remote Linux hosts. Describe checks as Kubernetes resources, run scripts or built-in ping, HTTP, disk, memory, and load collectors in the cluster or on an allowlisted host agent, and let Pinglow keep track of the results.
 
 For more information about it please read the [Pinglow Documentation](https://sbettid.github.io/pinglow/).
 

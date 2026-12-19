@@ -28,6 +28,28 @@ pub enum CheckResultStatus {
     deny_unknown_fields
 )]
 pub enum BuiltinCollector {
+    Ping {
+        host: String,
+        #[serde(default = "default_ping_count")]
+        count: u8,
+        #[serde(default = "default_ping_timeout_seconds")]
+        timeout_seconds: u8,
+    },
+    Http {
+        url: String,
+        #[serde(default = "default_http_status")]
+        expected_status: u16,
+        #[serde(default)]
+        body_contains: Option<String>,
+        #[serde(default)]
+        json_path: Option<String>,
+        #[serde(default)]
+        json_expected: Option<String>,
+        #[serde(default = "default_http_max_response_bytes")]
+        max_response_bytes: usize,
+        #[serde(default)]
+        blocked_cidrs: Vec<String>,
+    },
     Disk {
         paths: Vec<String>,
         #[serde(default)]
@@ -47,6 +69,22 @@ pub enum BuiltinCollector {
         warning_load: f64,
         critical_load: f64,
     },
+}
+
+fn default_ping_count() -> u8 {
+    1
+}
+
+fn default_ping_timeout_seconds() -> u8 {
+    1
+}
+
+fn default_http_status() -> u16 {
+    200
+}
+
+fn default_http_max_response_bytes() -> usize {
+    1024 * 1024
 }
 
 fn default_load_period_minutes() -> u8 {

@@ -29,8 +29,10 @@ includes groups in the ID token. This exercises group mapping and verifies
 that the admin group binding takes precedence over the email viewer binding.
 The heartbeat runs every minute without external dependencies, reports the
 current UTC time, and records hour/minute metrics for the performance chart.
-The agent runs an allowlisted copy of the heartbeat Check plus disk, memory,
-and load collectors against the local machine. Its API key is read from the
+The agent runs an allowlisted copy of the heartbeat Check plus ping, HTTP,
+disk, memory, and load collectors against the local machine. The host running
+the local agent must have `ping` installed. Cluster examples also include
+loopback ping and HTTP checks executed by the runner. Its API key is read from the
 development cluster's generated Secret and written only to a temporary file
 removed when the helper exits. The local agent config disables UID/GID
 switching, as does the local runner, because developer-launched processes do
