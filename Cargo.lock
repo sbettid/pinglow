@@ -2602,6 +2602,7 @@ dependencies = [
  "libc",
  "nix",
  "pinglow-common",
+ "reqwest",
  "serde_json",
  "tokio",
 ]

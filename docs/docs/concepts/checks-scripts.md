@@ -83,7 +83,7 @@ spec:
     criticalPercent: 90
 ```
 
-Pinglow provides `disk`, `memory`, and `load` collectors. Each emits a readable
+Pinglow provides `ping`, `http`, `disk`, `memory`, and `load` collectors. Each emits a readable
 summary followed by numeric performance data in the same `output|key=value`
 format used by script checks. Threshold checks are inclusive: a value at the
 critical threshold is CRITICAL; otherwise a value at the warning threshold is
@@ -92,6 +92,64 @@ WARNING.
 The load collector replaces the former CPU-utilization collector. Migrate
 existing `type: cpu` checks to `type: load` and configure load-specific
 thresholds.
+
+### Ping collector
+
+The ping collector runs the `ping` command from the selected cluster runner or
+remote agent. The runner and agent hosts must have `ping` installed.
+
+| Parameter | Required | Meaning |
+| --- | --- | --- |
+| `host` | Yes | Hostname or IP address to ping; whitespace is not allowed. |
+| `count` | No | Number of probes. Defaults to `1`. |
+| `timeoutSeconds` | No | Timeout in seconds for each probe. Defaults to `1`. |
+
+```yaml
+collector:
+  type: ping
+  host: 192.0.2.10
+  count: 3
+  timeoutSeconds: 2
+```
+
+### HTTP collector
+
+The HTTP collector checks an HTTP status and can optionally match the response
+body.
+
+| Parameter | Required | Meaning |
+| --- | --- | --- |
+| `url` | Yes | URL to request. |
+| `expectedStatus` | No | Expected HTTP status. Defaults to `200`. |
+| `bodyContains` | No | Literal substring that must occur in the response body. |
+| `jsonPath` | With `jsonExpected` | Object/array path to inspect, for example `services[0].status`. |
+| `jsonExpected` | With `jsonPath` | JSON value expected at `jsonPath`. Plain text is compared as a JSON string; use JSON syntax for numbers, booleans, objects, and arrays. |
+
+Text and JSON body checks can be combined with the status check:
+
+```yaml
+collector:
+  type: http
+  url: https://status.example.net/api/health
+  expectedStatus: 200
+  bodyContains: healthy
+```
+
+```yaml
+collector:
+  type: http
+  url: https://status.example.net/api/health
+  expectedStatus: 200
+  jsonPath: services[0].status
+  jsonExpected: ok
+```
+
+For a numeric or structured JSON value, write the JSON representation as a
+string, for example `jsonExpected: "3"`, `jsonExpected: "true"`, or
+`jsonExpected: '{"ready":true}'`.
+
+JSON-path syntax supports dot-separated object keys and numeric array indexes.
+When both `jsonPath` and `jsonExpected` are omitted, no JSON check is performed.
 
 ### Disk collector
 

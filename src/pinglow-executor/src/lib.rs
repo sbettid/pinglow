@@ -141,6 +141,86 @@ async fn ensure_success(mut command: Command, action: &str) -> Result<()> {
 
 async fn execute_collector(collector: BuiltinCollector) -> Result<(String, CheckResultStatus)> {
     match collector {
+        BuiltinCollector::Ping {
+            host,
+            count,
+            timeout_seconds,
+        } => {
+            if host.trim().is_empty() || host.chars().any(char::is_whitespace) {
+                bail!("Ping host must be non-empty and contain no whitespace");
+            }
+            if count == 0 {
+                bail!("Ping count must be greater than zero");
+            }
+            if timeout_seconds == 0 {
+                bail!("Ping timeout must be greater than zero");
+            }
+            let output = Command::new("ping")
+                .args(["-c", &count.to_string(), "-W", &timeout_seconds.to_string(), &host])
+                .output()
+                .await
+                .context("Ping requires the ping executable to be installed")?;
+            if output.status.success() {
+                Ok((
+                    format!("Ping {host}: reachable"),
+                    CheckResultStatus::Ok,
+                ))
+            } else {
+                Ok((
+                    format!("Ping {host}: unreachable"),
+                    CheckResultStatus::Critical,
+                ))
+            }
+        }
+        BuiltinCollector::Http {
+            url,
+            expected_status,
+            body_contains,
+            json_path,
+            json_expected,
+        } => {
+            let response = reqwest::Client::new()
+                .get(&url)
+                .send()
+                .await
+                .with_context(|| format!("HTTP request failed for {url}"))?;
+            let status = response.status();
+            let body = response.text().await.context("Could not read HTTP response body")?;
+            if status.as_u16() != expected_status {
+                return Ok((
+                    format!("HTTP {url}: status {} (expected {expected_status})", status.as_u16()),
+                    CheckResultStatus::Critical,
+                ));
+            }
+            if let Some(expected) = body_contains {
+                if !body.contains(&expected) {
+                    return Ok((
+                        format!("HTTP {url}: response body did not contain '{expected}'"),
+                        CheckResultStatus::Critical,
+                    ));
+                }
+            }
+            if let (Some(path), Some(expected)) = (json_path.as_deref(), json_expected.as_deref()) {
+                let json: serde_json::Value =
+                    serde_json::from_str(&body).context("HTTP response body is not valid JSON")?;
+                let actual = json_path_value(&json, &path)
+                    .ok_or_else(|| anyhow!("JSON path '{path}' was not found"))?;
+                let expected: serde_json::Value = serde_json::from_str(expected)
+                    .unwrap_or_else(|_| serde_json::Value::String(expected.to_owned()));
+                if actual != &expected {
+                    return Ok((
+                        format!("HTTP {url}: JSON path '{path}' did not match expected value"),
+                        CheckResultStatus::Critical,
+                    ));
+                }
+            } else if json_path.is_some() || json_expected.is_some() {
+                bail!("HTTP JSON checks require both jsonPath and jsonExpected");
+            }
+            Ok((
+                format!("HTTP {url}: status {}, body checks passed", status.as_u16()),
+                CheckResultStatus::Ok,
+            ))
+        }
         BuiltinCollector::Disk {
             paths,
             exclude_mount_points,
@@ -231,6 +311,40 @@ async fn execute_collector(collector: BuiltinCollector) -> Result<(String, Check
             ))
         }
     }
+}
+
+fn json_path_value<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    let mut current = value;
+    let mut key = String::new();
+
+    for character in path.chars() {
+        match character {
+            '.' => {
+                if !key.is_empty() {
+                    current = current.get(&key)?;
+                    key.clear();
+                }
+            }
+            '[' => {
+                if !key.is_empty() {
+                    current = current.get(&key)?;
+                    key.clear();
+                }
+            }
+            ']' => {
+                if !key.is_empty() {
+                    let array_index: usize = key.parse().ok()?;
+                    current = current.get(array_index)?;
+                    key.clear();
+                }
+            }
+            _ => key.push(character),
+        }
+    }
+    if !key.is_empty() {
+        current = current.get(&key)?;
+    }
+    Some(current)
 }
 
 fn validate_load_thresholds(warning: f64, critical: f64) -> Result<()> {
@@ -412,6 +526,16 @@ fn metric_label(value: &str) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn json_path_resolves_objects_and_arrays() {
+        let json: serde_json::Value =
+            serde_json::from_str(r#"{"services":[{"status":"ok"}]}"#).unwrap();
+        assert_eq!(
+            json_path_value(&json, "services[0].status"),
+            Some(&serde_json::Value::String("ok".to_owned()))
+        );
+    }
 
     #[test]
     fn threshold_boundaries_are_inclusive() {

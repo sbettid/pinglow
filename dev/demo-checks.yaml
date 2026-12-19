@@ -59,6 +59,58 @@ spec:
 apiVersion: pinglow.io/v1alpha1
 kind: Check
 metadata:
+  name: pinglow-dev-cluster-ping
+spec:
+  groupRef: development
+  interval: 60
+  collector:
+    type: ping
+    host: 127.0.0.1
+    count: 1
+    timeoutSeconds: 1
+---
+apiVersion: pinglow.io/v1alpha1
+kind: Check
+metadata:
+  name: pinglow-dev-cluster-http
+spec:
+  groupRef: development
+  interval: 60
+  collector:
+    type: http
+    url: http://pinglow:80/this-route-should-not-exist
+    expectedStatus: 404
+---
+apiVersion: pinglow.io/v1alpha1
+kind: Check
+metadata:
+  name: pinglow-dev-host-ping
+spec:
+  groupRef: development
+  runOn: agent/dev-host
+  interval: 60
+  collector:
+    type: ping
+    host: 127.0.0.1
+    count: 1
+    timeoutSeconds: 1
+---
+apiVersion: pinglow.io/v1alpha1
+kind: Check
+metadata:
+  name: pinglow-dev-host-http
+spec:
+  groupRef: development
+  runOn: agent/dev-host
+  interval: 60
+  collector:
+    type: http
+    url: http://127.0.0.1:8000/this-route-should-not-exist
+    expectedStatus: 404
+---
+apiVersion: pinglow.io/v1alpha1
+kind: Check
+metadata:
   name: pinglow-dev-host-disk
 spec:
   groupRef: development

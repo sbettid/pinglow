@@ -191,7 +191,30 @@ spec:
                   properties:
                     type:
                       type: string
-                      enum: [disk, memory, load]
+                      enum: [ping, http, disk, memory, load]
+                    host:
+                      type: string
+                      minLength: 1
+                    count:
+                      type: integer
+                      minimum: 1
+                    timeoutSeconds:
+                      type: integer
+                      minimum: 1
+                    url:
+                      type: string
+                      minLength: 1
+                    expectedStatus:
+                      type: integer
+                      minimum: 100
+                      maximum: 599
+                    bodyContains:
+                      type: string
+                    jsonPath:
+                      type: string
+                      minLength: 1
+                    jsonExpected:
+                      type: string
                     paths:
                       type: array
                       items:
@@ -223,6 +246,16 @@ spec:
                       type: integer
                       enum: [1, 5, 15]
                   x-kubernetes-validations:
+                    - rule: "self.type != 'ping' || has(self.host)"
+                      message: "Ping collectors require host."
+                    - rule: "self.type == 'ping' || (!has(self.host) && !has(self.count) && !has(self.timeoutSeconds))"
+                      message: "Ping-only fields may only be set for ping collectors."
+                    - rule: "self.type != 'http' || has(self.url)"
+                      message: "HTTP collectors require url."
+                    - rule: "self.type == 'http' || (!has(self.url) && !has(self.expectedStatus) && !has(self.bodyContains) && !has(self.jsonPath) && !has(self.jsonExpected))"
+                      message: "HTTP-only fields may only be set for HTTP collectors."
+                    - rule: "self.type != 'http' || has(self.jsonPath) == has(self.jsonExpected)"
+                      message: "HTTP JSON checks require both jsonPath and jsonExpected."
                     - rule: "self.type != 'disk' || (has(self.paths) && self.paths.all(path, path.startsWith('/')) && has(self.warningPercent) && has(self.criticalPercent))"
                       message: "Disk collectors require paths and warningPercent/criticalPercent."
                     - rule: "self.type == 'disk' || (!has(self.paths) && !has(self.excludeMountPoints) && !has(self.excludeFilesystemTypes))"
