@@ -156,15 +156,18 @@ async fn execute_collector(collector: BuiltinCollector) -> Result<(String, Check
                 bail!("Ping timeout must be greater than zero");
             }
             let output = Command::new("ping")
-                .args(["-c", &count.to_string(), "-W", &timeout_seconds.to_string(), &host])
+                .args([
+                    "-c",
+                    &count.to_string(),
+                    "-W",
+                    &timeout_seconds.to_string(),
+                    &host,
+                ])
                 .output()
                 .await
                 .context("Ping requires the ping executable to be installed")?;
             if output.status.success() {
-                Ok((
-                    format!("Ping {host}: reachable"),
-                    CheckResultStatus::Ok,
-                ))
+                Ok((format!("Ping {host}: reachable"), CheckResultStatus::Ok))
             } else {
                 Ok((
                     format!("Ping {host}: unreachable"),
@@ -185,10 +188,16 @@ async fn execute_collector(collector: BuiltinCollector) -> Result<(String, Check
                 .await
                 .with_context(|| format!("HTTP request failed for {url}"))?;
             let status = response.status();
-            let body = response.text().await.context("Could not read HTTP response body")?;
+            let body = response
+                .text()
+                .await
+                .context("Could not read HTTP response body")?;
             if status.as_u16() != expected_status {
                 return Ok((
-                    format!("HTTP {url}: status {} (expected {expected_status})", status.as_u16()),
+                    format!(
+                        "HTTP {url}: status {} (expected {expected_status})",
+                        status.as_u16()
+                    ),
                     CheckResultStatus::Critical,
                 ));
             }
