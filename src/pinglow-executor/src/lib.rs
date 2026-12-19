@@ -166,7 +166,24 @@ async fn execute_collector(collector: BuiltinCollector) -> Result<(String, Check
                 .await
                 .context("Ping requires the ping executable to be installed")?;
             if output.status.success() {
-                Ok((format!("Ping {host}: reachable"), CheckResultStatus::Ok))
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let (average_rtt_ms, packet_loss_pct) = parse_ping_metrics(&stdout);
+                let mut metrics = Vec::new();
+                let mut summary = format!("Ping {host}: reachable");
+                if let Some(rtt) = average_rtt_ms {
+                    summary.push_str(&format!(", average RTT {:.3} ms", rtt));
+                    metrics.push(format!("ping_rtt_avg_ms={rtt:.3}"));
+                }
+                if let Some(loss) = packet_loss_pct {
+                    summary.push_str(&format!(", {:.1}% packet loss", loss));
+                    metrics.push(format!("ping_packet_loss_pct={loss:.1}"));
+                }
+                let output = if metrics.is_empty() {
+                    summary
+                } else {
+                    format!("{}|{}", summary, metrics.join(","))
+                };
+                Ok((output, CheckResultStatus::Ok))
             } else {
                 Ok((
                     format!("Ping {host}: unreachable"),
@@ -174,6 +191,7 @@ async fn execute_collector(collector: BuiltinCollector) -> Result<(String, Check
                 ))
             }
         }
+
         BuiltinCollector::Http {
             url,
             expected_status,
@@ -366,6 +384,37 @@ fn validate_ping_host(host: &str) -> Result<()> {
         bail!("Ping host must be non-empty, not start with '-', and contain no whitespace");
     }
     Ok(())
+}
+
+fn parse_ping_metrics(output: &str) -> (Option<f64>, Option<f64>) {
+    let average_rtt_ms = output.lines().find_map(|line| {
+        if !line.starts_with("rtt ") && !line.starts_with("round-trip ") {
+            return None;
+        }
+        let values = line.split('=').nth(1)?.split_whitespace().next()?;
+        values.split('/').nth(1)?.parse().ok()
+    });
+
+    let packet_loss_pct = output.lines().find_map(|line| {
+        if !line.contains("packet loss") {
+            return None;
+        }
+        line.split(',').find_map(|field| {
+            let field = field.trim();
+            let percentage = field
+                .strip_suffix("% packet loss")
+                .or_else(|| field.strip_suffix("%packet loss"))?;
+            percentage
+                .rsplit_once(' ')
+                .map(|(_, value)| value)
+                .unwrap_or(percentage)
+                .trim()
+                .parse()
+                .ok()
+        })
+    });
+
+    (average_rtt_ms, packet_loss_pct)
 }
 
 const HTTP_MAX_REDIRECTS: usize = 3;
@@ -656,6 +705,14 @@ fn metric_label(value: &str) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn ping_metrics_are_parsed() {
+        let output = "1 packets transmitted, 1 received, 0% packet loss, time 0ms\nrtt min/avg/max/mdev = 0.026/0.026/0.026/0.000 ms\n";
+        let (rtt, loss) = parse_ping_metrics(output);
+        assert_eq!(rtt, Some(0.026));
+        assert_eq!(loss, Some(0.0));
+    }
 
     #[test]
     fn ping_hosts_cannot_start_with_dash() {

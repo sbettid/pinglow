@@ -78,7 +78,7 @@ spec:
   interval: 60
   collector:
     type: http
-    url: http://pinglow:80/this-route-should-not-exist
+    url: http://127.0.0.1:8000/this-route-should-not-exist
     expectedStatus: 404
 ---
 apiVersion: pinglow.io/v1alpha1

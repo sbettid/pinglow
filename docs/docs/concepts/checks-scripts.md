@@ -112,6 +112,10 @@ collector:
   timeoutSeconds: 2
 ```
 
+Successful ping results include average round-trip time and packet-loss
+performance data when the `ping` implementation reports it:
+`ping_rtt_avg_ms` and `ping_packet_loss_pct`.
+
 ### HTTP collector
 
 The HTTP collector checks an HTTP status and can optionally match the response
