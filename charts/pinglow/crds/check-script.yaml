@@ -218,7 +218,6 @@ spec:
                     maxResponseBytes:
                       type: integer
                       minimum: 1
-                      default: 1048576
                     blockedCidrs:
                       type: array
                       items:
