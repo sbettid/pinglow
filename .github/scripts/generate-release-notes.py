@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -116,7 +116,13 @@ def main(output_path):
         if previous_tag
         else datetime(1970, 1, 1, tzinfo=timezone.utc)
     )
-    search = f"merged:{start.date().isoformat()}..{end.date().isoformat()}"
+    # GitHub's merged-date search can be unreliable for same-day tag ranges.
+    # Expand the date search by one day, then apply exact tag timestamps below.
+    search_start = (start - timedelta(days=1)).date().isoformat()
+    search_end = (end + timedelta(days=1)).date().isoformat()
+    search = f"merged:{search_start}..{search_end}"
+    print(f"release range: {start.isoformat()} .. {end.isoformat()}", file=sys.stderr)
+    print(f"PR search range: {search}", file=sys.stderr)
     prs = json.loads(
         run(
             "gh",
@@ -134,6 +140,7 @@ def main(output_path):
             "number,title,url,author,mergedAt,body",
         )
     )
+    print(f"PR candidates returned: {len(prs)}", file=sys.stderr)
     prs = [
         pr
         for pr in prs
@@ -141,6 +148,7 @@ def main(output_path):
         and start < datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00"))
         <= end
     ]
+    print(f"Renovate PRs in exact range: {len(prs)}", file=sys.stderr)
 
     dependencies = defaultdict(lambda: {"versions": [], "prs": {}})
     unparsed_prs = []
@@ -175,6 +183,7 @@ def main(output_path):
         )
         rows.append(f"| Other dependency updates | — | {links} |")
 
+    print(f"dependency table rows: {len(rows)}", file=sys.stderr)
     if rows:
         release_notes += (
             "\n\n## 📦 Dependency Updates\n\n"
