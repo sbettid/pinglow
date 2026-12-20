@@ -8,7 +8,7 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
-libc = "0.2.191"
+libc = "0.2.192"
 nix.workspace = true
 pinglow-common = { path = "../common" }
 ipnet = "2.12.3"

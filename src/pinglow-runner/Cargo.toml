@@ -26,5 +26,5 @@ kube.workspace = true
 k8s-openapi.workspace = true
 
 base64 = "0.23.1"
-libc = "0.2.191"
+libc = "0.2.192"
 tokio-util = "0.7.20"
