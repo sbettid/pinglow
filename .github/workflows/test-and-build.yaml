@@ -267,6 +267,15 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: python .github/scripts/generate-release-notes.py release-notes.md
 
+      - name: Inspect generated release notes
+        run: |
+          sed -n '1,260p' release-notes.md
+          if rg -q "Dependency Updates" release-notes.md; then
+            echo "Dependency table present"
+          else
+            echo "Dependency table missing"
+          fi
+
       - name: Set release versions
         run: |
           export VERSION="${GITHUB_REF_NAME#v}"
