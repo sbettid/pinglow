@@ -153,32 +153,6 @@ pub(crate) fn write_check_script(sandbox: &CheckSandbox, content: &str) -> Resul
     Ok(script_path)
 }
 
-pub(crate) fn write_python_requirements_hash(
-    sandbox: &CheckSandbox,
-    requirements_hash: &str,
-) -> Result<()> {
-    let marker_path = sandbox.check_dir.join(".pinglow-python-requirements-hash");
-    let mut options = fs::OpenOptions::new();
-    options
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o640)
-        .custom_flags(libc::O_NOFOLLOW);
-    let file = options
-        .open(&marker_path)
-        .with_context(|| format!("writing Python requirements hash {}", marker_path.display()))?;
-    let mut file = file;
-    file.write_all(requirements_hash.as_bytes())
-        .with_context(|| format!("writing Python requirements hash {}", marker_path.display()))?;
-    fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o640))
-        .with_context(|| format!("setting permissions on {}", marker_path.display()))?;
-    if let Some(identity) = sandbox.identity {
-        set_named_user_acl(&marker_path, identity.uid, 0b110, 0b000)?;
-    }
-    Ok(())
-}
-
 pub(crate) fn check_command(
     sandbox: &CheckSandbox,
     program: impl AsRef<OsStr>,
