@@ -174,7 +174,7 @@ pub(crate) fn write_python_requirements_hash(
     fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o640))
         .with_context(|| format!("setting permissions on {}", marker_path.display()))?;
     if let Some(identity) = sandbox.identity {
-        set_named_user_acl(&marker_path, identity.uid, 0b100, 0b100)?;
+        set_named_user_acl(&marker_path, identity.uid, 0b110, 0b000)?;
     }
     Ok(())
 }
