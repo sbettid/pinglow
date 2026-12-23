@@ -1729,7 +1729,7 @@ dependencies = [
  "jni-sys",
  "log 0.4.35",
  "simd_cesu8",
- "thiserror 2.0.22",
+ "thiserror 2.0.23",
  "walkdir",
  "windows-link 0.2.1",
 ]
@@ -1799,7 +1799,7 @@ dependencies = [
  "pest_derive",
  "regex 1.12.4",
  "serde_json",
- "thiserror 2.0.22",
+ "thiserror 2.0.23",
 ]
 
 [[package]]
@@ -1898,7 +1898,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
- "thiserror 2.0.22",
+ "thiserror 2.0.23",
  "tokio",
  "tokio-util",
  "tower",
@@ -1923,7 +1923,7 @@ dependencies = [
  "serde",
  "serde-value",
  "serde_json",
- "thiserror 2.0.22",
+ "thiserror 2.0.23",
 ]
 
 [[package]]
@@ -1961,7 +1961,7 @@ dependencies = [
  "pin-project",
  "serde",
  "serde_json",
- "thiserror 2.0.22",
+ "thiserror 2.0.23",
  "tokio",
  "tokio-util",
  "tracing",
@@ -2551,7 +2551,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "thiserror 2.0.22",
+ "thiserror 2.0.23",
  "tokio",
  "tokio-postgres",
  "urlencoding",
@@ -2587,7 +2587,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "thiserror 2.0.22",
+ "thiserror 2.0.23",
  "tokio",
  "tokio-postgres",
  "urlencoding",
@@ -3026,7 +3026,7 @@ dependencies = [
  "regex 1.12.4",
  "serde",
  "siphasher",
- "thiserror 2.0.22",
+ "thiserror 2.0.23",
  "time",
  "tokio",
  "tokio-postgres",
@@ -3967,11 +3967,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.22"
+version = "2.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b7327c14fbbaded77b23f1429185cf047428534ba6ca9f748e5cc2dcafc32ba"
+checksum = "9db61b622b9f55b89547fe01fd3aa62b9a706d134861ddb1756ee1ddab6749e2"
 dependencies = [
- "thiserror-impl 2.0.22",
+ "thiserror-impl 2.0.23",
 ]
 
 [[package]]
@@ -3987,9 +3987,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.22"
+version = "2.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b986a5e7f7af45e778b1dfb9aa98546d812c3bb6b7250d58fefc5014e90b8e7b"
+checksum = "647b465dac7ed29b9fc76840e98499e8923b0a8f4c559590c8a5aead4a78422b"
 dependencies = [
  "proc-macro2",
  "quote",
