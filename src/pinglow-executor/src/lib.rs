@@ -15,7 +15,9 @@ use tokio::{process::Command, time::timeout};
 
 mod sandbox;
 
-use sandbox::{check_command, prepare_check_sandbox, write_check_script};
+use sandbox::{
+    check_command, prepare_check_sandbox, write_check_script, write_python_requirements_marker,
+};
 pub use sandbox::{initialize_check_workspaces, run_sandbox_launcher, CHECK_USER_NAME};
 
 #[derive(Clone, Debug)]
@@ -75,15 +77,45 @@ async fn execute_script(
     let script_path = write_check_script(&sandbox, &script.content)?;
     let venv_path = sandbox.work_dir.join("venv");
     let python_requirements = script.python_requirements.unwrap_or_default();
+    let requirements_json =
+        serde_json::to_string(&python_requirements).context("serializing Python requirements")?;
+    let requirements_marker = sandbox.check_dir.join(".pinglow-python-requirements");
+    let previous_requirements_json = fs::read_to_string(&requirements_marker).ok();
+    let venv_exists = venv_path.join("bin/python").is_file();
 
-    let command = check_command(
-        &sandbox,
-        "python3",
-        python_venv_args(&venv_path, &python_requirements),
-    )?;
-    ensure_success(command, "creating Python virtual environment").await?;
+    if !venv_exists {
+        let command = check_command(
+            &sandbox,
+            "python3",
+            python_venv_args(&venv_path, &python_requirements),
+        )?;
+        ensure_success(command, "creating Python virtual environment").await?;
+    } else if previous_requirements_json.as_deref() != Some(requirements_json.as_str()) {
+        if python_requirements.is_empty()
+            && previous_requirements_json
+                .as_deref()
+                .is_some_and(|requirements| requirements != "[]")
+        {
+            let command = check_command(
+                &sandbox,
+                "python3",
+                python_venv_clear_args(&venv_path, &python_requirements),
+            )?;
+            ensure_success(command, "creating Python virtual environment").await?;
+        } else if !python_requirements.is_empty() && !venv_path.join("bin/pip").is_file() {
+            let command = check_command(
+                &sandbox,
+                "python3",
+                python_venv_clear_args(&venv_path, &python_requirements),
+            )?;
+            ensure_success(command, "creating Python virtual environment").await?;
+        }
+    }
 
-    if !python_requirements.is_empty() {
+    if !python_requirements.is_empty()
+        && (!venv_exists
+            || previous_requirements_json.as_deref() != Some(requirements_json.as_str()))
+    {
         let mut args = vec![std::ffi::OsString::from("install")];
         args.extend(
             python_requirements
@@ -93,6 +125,7 @@ async fn execute_script(
         let command = check_command(&sandbox, venv_path.join("bin/pip").as_os_str(), args)?;
         ensure_success(command, "installing Python requirements").await?;
     }
+    write_python_requirements_marker(&sandbox, &requirements_json)?;
 
     let mut command = check_command(
         &sandbox,
@@ -128,6 +161,19 @@ async fn execute_script(
 
 fn python_venv_args(venv_path: &Path, python_requirements: &[String]) -> Vec<OsString> {
     let mut args = vec![OsString::from("-m"), OsString::from("venv")];
+    if python_requirements.is_empty() {
+        args.push(OsString::from("--without-pip"));
+    }
+    args.push(venv_path.as_os_str().to_owned());
+    args
+}
+
+fn python_venv_clear_args(venv_path: &Path, python_requirements: &[String]) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("-m"),
+        OsString::from("venv"),
+        OsString::from("--clear"),
+    ];
     if python_requirements.is_empty() {
         args.push(OsString::from("--without-pip"));
     }
@@ -745,6 +791,22 @@ mod tests {
             vec![
                 OsString::from("-m"),
                 OsString::from("venv"),
+                OsString::from("/tmp/check/venv"),
+            ]
+        );
+    }
+
+    #[test]
+    fn python_venv_clear_can_switch_to_without_pip() {
+        let args = python_venv_clear_args(Path::new("/tmp/check/venv"), &[]);
+
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("-m"),
+                OsString::from("venv"),
+                OsString::from("--clear"),
+                OsString::from("--without-pip"),
                 OsString::from("/tmp/check/venv"),
             ]
         );
