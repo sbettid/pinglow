@@ -9,6 +9,7 @@ pub struct PinglowRunnerConfig {
     pub task_claim_idle_ms: u64,
     pub execution_timeout_seconds: u64,
     pub drop_privileges: bool,
+    pub max_concurrent_checks: usize,
 }
 
 /**
@@ -37,5 +38,17 @@ pub fn get_config_from_env() -> PinglowRunnerConfig {
                     .expect("RUNNER_DROP_PRIVILEGES must be true or false")
             })
             .unwrap_or(true),
+        max_concurrent_checks: env::var("MAX_CONCURRENT_CHECKS")
+            .map(|value| {
+                let max_concurrent_checks = value
+                    .parse::<usize>()
+                    .expect("MAX_CONCURRENT_CHECKS must be a number");
+                assert!(
+                    max_concurrent_checks > 0,
+                    "MAX_CONCURRENT_CHECKS must be greater than zero"
+                );
+                max_concurrent_checks
+            })
+            .unwrap_or(1),
     }
 }

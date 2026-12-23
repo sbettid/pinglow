@@ -40,6 +40,8 @@ runner:
   queueLengthThreshold: 10
   # Minimum queue length to activate scaling
   activationThreshold: 1
+  # Maximum checks executing concurrently in each runner pod
+  maxConcurrentChecks: 1
   # How often KEDA checks metrics (seconds)
   pollingInterval: 15
   # Wait time before scaling down (seconds)
