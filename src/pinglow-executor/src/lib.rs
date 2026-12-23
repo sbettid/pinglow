@@ -11,12 +11,13 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use ipnet::IpNet;
 use pinglow_common::{BuiltinCollector, CheckResult, CheckResultStatus, PinglowCheck};
+use sha2::{Digest, Sha256};
 use tokio::{process::Command, time::timeout};
 
 mod sandbox;
 
 use sandbox::{
-    check_command, prepare_check_sandbox, write_check_script, write_python_requirements_marker,
+    check_command, prepare_check_sandbox, write_check_script, write_python_requirements_hash,
 };
 pub use sandbox::{initialize_check_workspaces, run_sandbox_launcher, CHECK_USER_NAME};
 
@@ -77,10 +78,10 @@ async fn execute_script(
     let script_path = write_check_script(&sandbox, &script.content)?;
     let venv_path = sandbox.work_dir.join("venv");
     let python_requirements = script.python_requirements.unwrap_or_default();
-    let requirements_json =
-        serde_json::to_string(&python_requirements).context("serializing Python requirements")?;
-    let requirements_marker = sandbox.check_dir.join(".pinglow-python-requirements");
-    let previous_requirements_json = fs::read_to_string(&requirements_marker).ok();
+    let requirements_hash =
+        python_requirements_hash(&python_requirements).context("hashing Python requirements")?;
+    let requirements_marker = sandbox.check_dir.join(".pinglow-python-requirements-hash");
+    let previous_requirements_hash = fs::read_to_string(&requirements_marker).ok();
     let venv_exists = venv_path.join("bin/python").is_file();
 
     if !venv_exists {
@@ -90,12 +91,8 @@ async fn execute_script(
             python_venv_args(&venv_path, &python_requirements),
         )?;
         ensure_success(command, "creating Python virtual environment").await?;
-    } else if previous_requirements_json.as_deref() != Some(requirements_json.as_str()) {
-        if python_requirements.is_empty()
-            && previous_requirements_json
-                .as_deref()
-                .is_some_and(|requirements| requirements != "[]")
-        {
+    } else if previous_requirements_hash.as_deref() != Some(requirements_hash.as_str()) {
+        if python_requirements.is_empty() && venv_path.join("bin/pip").is_file() {
             let command = check_command(
                 &sandbox,
                 "python3",
@@ -114,7 +111,7 @@ async fn execute_script(
 
     if !python_requirements.is_empty()
         && (!venv_exists
-            || previous_requirements_json.as_deref() != Some(requirements_json.as_str()))
+            || previous_requirements_hash.as_deref() != Some(requirements_hash.as_str()))
     {
         let mut args = vec![std::ffi::OsString::from("install")];
         args.extend(
@@ -125,7 +122,7 @@ async fn execute_script(
         let command = check_command(&sandbox, venv_path.join("bin/pip").as_os_str(), args)?;
         ensure_success(command, "installing Python requirements").await?;
     }
-    write_python_requirements_marker(&sandbox, &requirements_json)?;
+    write_python_requirements_hash(&sandbox, &requirements_hash)?;
 
     let mut command = check_command(
         &sandbox,
@@ -166,6 +163,14 @@ fn python_venv_args(venv_path: &Path, python_requirements: &[String]) -> Vec<OsS
     }
     args.push(venv_path.as_os_str().to_owned());
     args
+}
+
+fn python_requirements_hash(python_requirements: &[String]) -> serde_json::Result<String> {
+    let requirements_json = serde_json::to_string(python_requirements)?;
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(requirements_json.as_bytes())
+    ))
 }
 
 fn python_venv_clear_args(venv_path: &Path, python_requirements: &[String]) -> Vec<OsString> {
@@ -810,6 +815,16 @@ mod tests {
                 OsString::from("/tmp/check/venv"),
             ]
         );
+    }
+
+    #[test]
+    fn python_requirements_hash_changes_with_requirements() {
+        let empty_hash = python_requirements_hash(&[]).unwrap();
+        let requests_hash = python_requirements_hash(&[String::from("requests")]).unwrap();
+
+        assert_ne!(empty_hash, requests_hash);
+        assert_eq!(empty_hash.len(), 64);
+        assert_eq!(empty_hash, python_requirements_hash(&[]).unwrap());
     }
 
     #[test]
