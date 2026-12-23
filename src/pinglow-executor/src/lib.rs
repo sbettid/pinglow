@@ -1,4 +1,11 @@
-use std::{collections::BTreeMap, ffi::CString, fs, process::Stdio, time::Duration};
+use std::{
+    collections::BTreeMap,
+    ffi::{CString, OsString},
+    fs,
+    path::Path,
+    process::Stdio,
+    time::Duration,
+};
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
@@ -67,25 +74,24 @@ async fn execute_script(
     let sandbox = prepare_check_sandbox(&config.base_path, check_name, config.drop_privileges)?;
     let script_path = write_check_script(&sandbox, &script.content)?;
     let venv_path = sandbox.work_dir.join("venv");
+    let python_requirements = script.python_requirements.unwrap_or_default();
 
     let command = check_command(
         &sandbox,
         "python3",
-        vec![
-            "-m".into(),
-            "venv".into(),
-            venv_path.clone().into_os_string(),
-        ],
+        python_venv_args(&venv_path, &python_requirements),
     )?;
     ensure_success(command, "creating Python virtual environment").await?;
 
-    if let Some(requirements) = script.python_requirements {
-        if !requirements.is_empty() {
-            let mut args = vec![std::ffi::OsString::from("install")];
-            args.extend(requirements.into_iter().map(std::ffi::OsString::from));
-            let command = check_command(&sandbox, venv_path.join("bin/pip").as_os_str(), args)?;
-            ensure_success(command, "installing Python requirements").await?;
-        }
+    if !python_requirements.is_empty() {
+        let mut args = vec![std::ffi::OsString::from("install")];
+        args.extend(
+            python_requirements
+                .into_iter()
+                .map(std::ffi::OsString::from),
+        );
+        let command = check_command(&sandbox, venv_path.join("bin/pip").as_os_str(), args)?;
+        ensure_success(command, "installing Python requirements").await?;
     }
 
     let mut command = check_command(
@@ -118,6 +124,15 @@ async fn execute_script(
         );
     }
     Ok((stdout, status))
+}
+
+fn python_venv_args(venv_path: &Path, python_requirements: &[String]) -> Vec<OsString> {
+    let mut args = vec![OsString::from("-m"), OsString::from("venv")];
+    if python_requirements.is_empty() {
+        args.push(OsString::from("--without-pip"));
+    }
+    args.push(venv_path.as_os_str().to_owned());
+    args
 }
 
 async fn ensure_success(mut command: Command, action: &str) -> Result<()> {
@@ -705,6 +720,35 @@ fn metric_label(value: &str) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn python_venv_without_requirements_skips_pip() {
+        let args = python_venv_args(Path::new("/tmp/check/venv"), &[]);
+
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("-m"),
+                OsString::from("venv"),
+                OsString::from("--without-pip"),
+                OsString::from("/tmp/check/venv"),
+            ]
+        );
+    }
+
+    #[test]
+    fn python_venv_with_requirements_creates_pip() {
+        let args = python_venv_args(Path::new("/tmp/check/venv"), &[String::from("requests")]);
+
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("-m"),
+                OsString::from("venv"),
+                OsString::from("/tmp/check/venv"),
+            ]
+        );
+    }
 
     #[test]
     fn ping_metrics_are_parsed() {
