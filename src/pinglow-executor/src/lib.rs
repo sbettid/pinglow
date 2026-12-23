@@ -167,10 +167,10 @@ fn python_venv_args(venv_path: &Path, python_requirements: &[String]) -> Vec<OsS
 
 fn python_requirements_hash(python_requirements: &[String]) -> serde_json::Result<String> {
     let requirements_json = serde_json::to_string(python_requirements)?;
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(requirements_json.as_bytes())
-    ))
+    Ok(Sha256::digest(requirements_json.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>())
 }
 
 fn python_venv_clear_args(venv_path: &Path, python_requirements: &[String]) -> Vec<OsString> {
