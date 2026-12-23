@@ -1,8 +1,9 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use log::{debug, error, info, warn};
 use pinglow_common::{error::SerializeError, redis::redis_client};
 use redis::AsyncConnectionConfig;
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -15,6 +16,11 @@ pub async fn run() -> anyhow::Result<()> {
     let redis_client = redis_client()?;
 
     let runner_config = get_config_from_env();
+    let execution_slots = Arc::new(Semaphore::new(runner_config.max_concurrent_checks));
+    info!(
+        "Runner started with maximum {} concurrent checks",
+        runner_config.max_concurrent_checks
+    );
     initialize_check_workspaces(
         &runner_config.checks_base_path,
         runner_config.drop_privileges,
@@ -36,14 +42,17 @@ pub async fn run() -> anyhow::Result<()> {
     async_connection = async_connection.set_connection_timeout(Some(Duration::from_secs(30)));
     async_connection = async_connection.set_response_timeout(Some(Duration::from_secs(30)));
 
-    info!("Runner started");
-
     loop {
         if shutdown.is_cancelled() {
             info!("Shutdown signal received, exiting...");
             break;
         }
 
+        let execution_permit = execution_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("execution semaphore should remain open");
         let mut redis_conn = redis_client
             .get_multiplexed_async_connection_with_config(&async_connection)
             .await?;
@@ -66,6 +75,7 @@ pub async fn run() -> anyhow::Result<()> {
                 debug!("Received check to execute");
                 let redis_client = redis_client.clone();
                 tokio::spawn(async move {
+                    let _execution_permit = execution_permit;
                     // Execute check
                     let result = execute_check(check, &executor_config).await;
 
@@ -117,10 +127,12 @@ pub async fn run() -> anyhow::Result<()> {
                 });
             }
             Ok(None) => {
+                drop(execution_permit);
                 // No task, sleep a bit to avoid busy loop
                 tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
             }
             Err(e) => {
+                drop(execution_permit);
                 if e.to_string().contains("timed out") {
                     // Not really an error, just no message yet
                     debug!("No messages yet, continuing to wait...");
