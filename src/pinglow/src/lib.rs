@@ -28,6 +28,7 @@ pub mod db;
 pub mod error;
 pub mod results;
 pub mod scheduler;
+pub mod stale;
 
 pub(crate) fn notification_mute_state(
     mute_notifications: Option<bool>,
@@ -177,6 +178,11 @@ pub async fn load_single_runnable_check(
         telegram_channels,
         mute_notifications: check.spec.muteNotifications,
         mute_notifications_until: check.spec.muteNotificationsUntil,
+        created_at: check
+            .metadata
+            .creation_timestamp
+            .as_ref()
+            .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp.0.as_second(), 0)),
     };
 
     Ok(runnable_check)
@@ -232,7 +238,15 @@ pub async fn process_check_result(
         }
     };
 
-    // Send result to telegram channels
+    send_check_notification(&result, image_jpg_base64.as_deref(), http_client).await?;
+    Ok(())
+}
+
+pub(crate) async fn send_check_notification(
+    result: &CheckResult,
+    image_jpg_base64: Option<&str>,
+    http_client: &reqwest::Client,
+) -> Result<(), Error> {
     if result.status != CheckResultStatus::Ok
         && result.status != CheckResultStatus::Pending
         && !notification_mute_state(
@@ -250,7 +264,6 @@ pub async fn process_check_result(
         let message = format!("<b>Date</b>: {0}\n<b>Check name</b>: {1} \n<b>Status</b>: {2:?}\n<b>Output</b>\n<pre>{3}</pre>", timestamp_local.format("%Y-%m-%d %H:%M:%S %Z"), result.check_name, result.status, encode_safe(&result.get_output()));
 
         let decoded_image: Option<Vec<u8>> = image_jpg_base64
-            .as_ref()
             .map(|img| general_purpose::STANDARD.decode(img))
             .transpose()?;
 

@@ -21,6 +21,7 @@ use pinglow::api::start_rocket;
 use pinglow::check::SharedPinglowChecks;
 use pinglow::controller::watch_resources;
 use pinglow::scheduler::RunnableCheckEvent;
+use pinglow::stale;
 use pinglow::{
     check::SharedChecks,
     config::{get_config_from_env, PinglowConfig},
@@ -116,6 +117,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         postgres_client_arc.clone(),
     ));
 
+    let stale_evaluator = tokio::spawn(stale::run(
+        shared_checks.clone(),
+        postgres_client_arc.clone(),
+        redis_client.clone(),
+        config.stale_grace_seconds,
+    ));
+
     // Spawn the task to host Rocket to handle API requests
     let (rocket, rocket_shutdown) =
         start_rocket(config, shared_checks.clone(), postgres_client_arc.clone()).await?;
@@ -133,6 +141,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
         _ = &mut result_consumer => {
             info!("Result thread terminated");
+        }
+        _ = stale_evaluator => {
+            info!("Stale check evaluator terminated");
         }
 
         // In case we receive a sigterm we exit to teardown our jobs in a clean way (especially rocket)

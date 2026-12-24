@@ -251,6 +251,7 @@ mod tests {
             telegram_channels: vec![],
             mute_notifications: None,
             mute_notifications_until: None,
+            created_at: None,
         })
     }
 
