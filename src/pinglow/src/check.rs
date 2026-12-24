@@ -46,6 +46,9 @@ pub struct CheckSpec {
     pub telegramChannelRefs: Option<Vec<String>>,
     pub muteNotifications: Option<bool>,
     pub muteNotificationsUntil: Option<DateTime<Utc>>,
+    pub notificationFailureThreshold: Option<u64>,
+    pub notificationRecoveryThreshold: Option<u64>,
+    pub notificationFlappingThreshold: Option<u64>,
     pub passive: bool,
 }
 

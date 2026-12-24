@@ -23,8 +23,10 @@ use kube::{
 };
 use log::{debug, error, info};
 use pinglow_common::Script;
+use redis::Client as RedisClient;
 use std::time::Duration;
 use tokio::sync::mpsc::Sender;
+use tokio_postgres::Client as PostgresClient;
 
 // Finalizer string
 const FINALIZER_NAME: &str = "checks.pinglow.io/finalizer";
@@ -35,12 +37,16 @@ struct ContextData {
     config: PinglowConfig,
     event_rx: Sender<RunnableCheckEvent>,
     shared_checks: SharedChecks,
+    postgres_client: Arc<PostgresClient>,
+    redis_client: RedisClient,
 }
 
 pub async fn watch_resources(
     pinglow_config: PinglowConfig,
     event_rx: Sender<RunnableCheckEvent>,
     shared_original_checks: SharedChecks,
+    postgres_client: Arc<PostgresClient>,
+    redis_client: RedisClient,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync + 'static>> {
     let client = Client::try_default().await?;
     let checks: Api<Check> = Api::namespaced(client.clone(), &pinglow_config.target_namespace);
@@ -60,6 +66,8 @@ pub async fn watch_resources(
         config: pinglow_config.clone(),
         event_rx,
         shared_checks: shared_original_checks.clone(),
+        postgres_client,
+        redis_client,
     });
 
     // Set up the controller
@@ -148,6 +156,37 @@ async fn reconcile(check: Arc<Check>, ctx: Arc<ContextData>) -> Result<Action, R
                 Event::Cleanup(c) => {
                     // Called when the object is being deleted
                     info!("Cleanup for deleted Check: {}", c.name_any());
+
+                    ctx.postgres_client
+                        .execute(
+                            "DELETE FROM check_notification_state WHERE check_name = $1",
+                            &[check_name],
+                        )
+                        .await
+                        .map_err(|error| {
+                            ReconcileError::GeneralError(format!(
+                                "Failed to clean notification state for check {check_name}: {error}"
+                            ))
+                        })?;
+
+                    let mut redis = ctx
+                        .redis_client
+                        .get_multiplexed_async_connection()
+                        .await
+                        .map_err(|error| {
+                            ReconcileError::GeneralError(format!(
+                                "Failed to connect to Redis while cleaning check {check_name}: {error}"
+                            ))
+                        })?;
+                    redis::cmd("DEL")
+                        .arg(format!("pinglow:stale:{check_name}"))
+                        .query_async::<()>(&mut redis)
+                        .await
+                        .map_err(|error| {
+                            ReconcileError::GeneralError(format!(
+                                "Failed to clean stale notification state for check {check_name}: {error}"
+                            ))
+                        })?;
 
                     ctx.shared_checks.remove(check_name);
                     ctx.event_rx

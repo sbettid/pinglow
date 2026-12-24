@@ -306,6 +306,21 @@ spec:
                   type: string
                   format: date-time
                   description: RFC 3339 timestamp indicating when to resume notifications.
+                notificationFailureThreshold:
+                  type: integer
+                  minimum: 1
+                  default: 3
+                  description: Consecutive non-OK, non-Pending results required before a failure notification.
+                notificationRecoveryThreshold:
+                  type: integer
+                  minimum: 1
+                  default: 1
+                  description: Consecutive OK results required before a recovery notification.
+                notificationFlappingThreshold:
+                  type: integer
+                  minimum: 2
+                  default: 3
+                  description: Consecutive status transitions before notifications are suppressed for flapping.
               x-kubernetes-validations:
                 - rule: "self.passive == true ? (!has(self.scriptRef) && !has(self.collector)) : ((has(self.scriptRef) != has(self.collector)) && has(self.interval))"
                   message: "A passive check must not define a script or collector; an active check must define exactly one of scriptRef or collector and an interval."

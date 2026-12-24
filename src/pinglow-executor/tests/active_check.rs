@@ -92,6 +92,7 @@ print('active check succeeded')
         mute_notifications: None,
         mute_notifications_until: None,
         created_at: None,
+        notification_policy: None,
     };
     let result = execute_check(
         check,
@@ -170,6 +171,7 @@ print('dedicated Check identity verified')
         mute_notifications: None,
         mute_notifications_until: None,
         created_at: None,
+        notification_policy: None,
     };
     let executor_config = ExecutorConfig {
         base_path: base_path.to_string_lossy().into_owned(),

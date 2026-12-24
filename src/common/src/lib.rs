@@ -170,6 +170,38 @@ pub struct ConcreteTelegramChannel {
     pub bot_token: String, // The name of the secret
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NotificationPolicy {
+    #[serde(default = "default_notification_failure_threshold")]
+    pub failure_threshold: u64,
+    #[serde(default = "default_notification_recovery_threshold")]
+    pub recovery_threshold: u64,
+    #[serde(default = "default_notification_flapping_threshold")]
+    pub flapping_threshold: u64,
+}
+
+fn default_notification_failure_threshold() -> u64 {
+    3
+}
+
+fn default_notification_recovery_threshold() -> u64 {
+    1
+}
+
+fn default_notification_flapping_threshold() -> u64 {
+    3
+}
+
+impl Default for NotificationPolicy {
+    fn default() -> Self {
+        Self {
+            failure_threshold: default_notification_failure_threshold(),
+            recovery_threshold: default_notification_recovery_threshold(),
+            flapping_threshold: default_notification_flapping_threshold(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CheckResult {
     pub check_name: String,
@@ -179,6 +211,8 @@ pub struct CheckResult {
     pub telegram_channels: Arc<Vec<ConcreteTelegramChannel>>,
     pub mute_notifications: Option<bool>,
     pub mute_notifications_until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub notification_policy: Option<NotificationPolicy>,
 }
 
 impl CheckResult {
@@ -200,6 +234,7 @@ impl CheckResult {
             telegram_channels: Arc::from(vec![]),
             mute_notifications,
             mute_notifications_until,
+            notification_policy: None,
         }
     }
 
@@ -351,6 +386,8 @@ pub struct PinglowCheck {
     pub mute_notifications_until: Option<DateTime<Utc>>,
     #[serde(default)]
     pub created_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub notification_policy: Option<NotificationPolicy>,
 }
 
 fn default_run_on() -> String {
@@ -534,6 +571,7 @@ mod tests {
             mute_notifications: None,
             mute_notifications_until: None,
             created_at: None,
+            notification_policy: None,
         };
 
         let check2 = PinglowCheck {
@@ -551,6 +589,7 @@ mod tests {
             mute_notifications: None,
             mute_notifications_until: None,
             created_at: None,
+            notification_policy: None,
         };
 
         let scheduled_now = ScheduledCheck {
@@ -587,6 +626,7 @@ mod tests {
             mute_notifications: None,
             mute_notifications_until: None,
             created_at: None,
+            notification_policy: None,
         };
 
         let check2 = PinglowCheck {
@@ -604,6 +644,7 @@ mod tests {
             mute_notifications: None,
             mute_notifications_until: None,
             created_at: None,
+            notification_policy: None,
         };
 
         let scheduled1 = ScheduledCheck {

@@ -33,6 +33,7 @@ pub async fn execute_check(check: PinglowCheck, config: &ExecutorConfig) -> Chec
     let mute_notifications = check.mute_notifications;
     let mute_notifications_until = check.mute_notifications_until;
     let telegram_channels = check.telegram_channels.clone();
+    let notification_policy = check.notification_policy.clone();
 
     let execution = timeout(config.timeout, async {
         match (check.script, check.collector) {
@@ -65,6 +66,7 @@ pub async fn execute_check(check: PinglowCheck, config: &ExecutorConfig) -> Chec
         telegram_channels: telegram_channels.into(),
         mute_notifications,
         mute_notifications_until,
+        notification_policy,
     }
 }
 
@@ -981,6 +983,7 @@ mod tests {
             mute_notifications: None,
             mute_notifications_until: None,
             created_at: None,
+            notification_policy: None,
         };
         let result = execute_check(
             check,

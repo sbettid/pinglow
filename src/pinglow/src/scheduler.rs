@@ -230,6 +230,9 @@ mod tests {
                 telegramChannelRefs: None,
                 muteNotifications: None,
                 muteNotificationsUntil: None,
+                notificationFailureThreshold: None,
+                notificationRecoveryThreshold: None,
+                notificationFlappingThreshold: None,
                 groupRef: None,
                 passive,
             },
@@ -252,6 +255,7 @@ mod tests {
             mute_notifications: None,
             mute_notifications_until: None,
             created_at: None,
+            notification_policy: None,
         })
     }
 
