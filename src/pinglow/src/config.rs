@@ -13,6 +13,7 @@ pub struct PinglowConfig {
     pub db_retention_perf_data: String,
     pub oidc: Option<OidcConfig>,
     pub oidc_cookie_secure: bool,
+    pub stale_grace_seconds: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -55,5 +56,8 @@ pub fn get_config_from_env() -> PinglowConfig {
             _ => panic!("OIDC configuration requires OIDC_ISSUER_URL, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, and OIDC_REDIRECT_URL"),
         },
         oidc_cookie_secure: env::var("OIDC_COOKIE_SECURE").map(|value| value != "false").unwrap_or(true),
+        stale_grace_seconds: env::var("STALE_CHECK_GRACE_SECONDS")
+            .map(|value| value.parse::<u64>().expect("STALE_CHECK_GRACE_SECONDS must be a number"))
+            .unwrap_or(60),
     }
 }

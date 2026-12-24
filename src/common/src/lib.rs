@@ -18,6 +18,7 @@ pub enum CheckResultStatus {
     Critical,
     CheckError,
     Pending,
+    Stale,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -98,6 +99,7 @@ impl From<i32> for CheckResultStatus {
             1 => CheckResultStatus::Warning,
             2 => CheckResultStatus::Critical,
             4 => CheckResultStatus::Pending,
+            5 => CheckResultStatus::Stale,
             _ => CheckResultStatus::CheckError,
         }
     }
@@ -110,6 +112,7 @@ impl From<i16> for CheckResultStatus {
             1 => CheckResultStatus::Warning,
             2 => CheckResultStatus::Critical,
             4 => CheckResultStatus::Pending,
+            5 => CheckResultStatus::Stale,
             _ => CheckResultStatus::CheckError,
         }
     }
@@ -123,8 +126,25 @@ impl CheckResultStatus {
             CheckResultStatus::Critical => 2,
             CheckResultStatus::CheckError => 3,
             CheckResultStatus::Pending => 4,
+            CheckResultStatus::Stale => 5,
         }
     }
+}
+
+pub fn is_check_stale(
+    last_result_at: Option<DateTime<Utc>>,
+    created_at: Option<DateTime<Utc>>,
+    interval: Option<u64>,
+    grace_seconds: u64,
+    now: DateTime<Utc>,
+) -> bool {
+    let Some(interval) = interval.filter(|interval| *interval > 0) else {
+        return false;
+    };
+
+    let baseline = last_result_at.or(created_at).unwrap_or(now);
+    now.signed_duration_since(baseline).num_seconds().max(0) as u64
+        >= interval.saturating_add(grace_seconds)
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, ToSchema, PartialEq)]
@@ -329,6 +349,8 @@ pub struct PinglowCheck {
     pub telegram_channels: Vec<ConcreteTelegramChannel>,
     pub mute_notifications: Option<bool>,
     pub mute_notifications_until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub created_at: Option<DateTime<Utc>>,
 }
 
 fn default_run_on() -> String {
@@ -362,6 +384,26 @@ impl Ord for ScheduledCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_check_respects_interval_grace_and_last_result() {
+        let now = Utc::now();
+        assert!(is_check_stale(
+            Some(now - chrono::Duration::seconds(61)),
+            None,
+            Some(60),
+            0,
+            now,
+        ));
+        assert!(!is_check_stale(
+            Some(now - chrono::Duration::seconds(60)),
+            None,
+            Some(60),
+            1,
+            now,
+        ));
+        assert!(!is_check_stale(None, None, None, 60, now));
+    }
 
     #[test]
     fn deserializes_check_payloads_without_group_metadata() {
@@ -491,6 +533,7 @@ mod tests {
             telegram_channels: vec![],
             mute_notifications: None,
             mute_notifications_until: None,
+            created_at: None,
         };
 
         let check2 = PinglowCheck {
@@ -507,6 +550,7 @@ mod tests {
             telegram_channels: vec![],
             mute_notifications: None,
             mute_notifications_until: None,
+            created_at: None,
         };
 
         let scheduled_now = ScheduledCheck {
@@ -542,6 +586,7 @@ mod tests {
             telegram_channels: vec![],
             mute_notifications: None,
             mute_notifications_until: None,
+            created_at: None,
         };
 
         let check2 = PinglowCheck {
@@ -558,6 +603,7 @@ mod tests {
             telegram_channels: vec![],
             mute_notifications: None,
             mute_notifications_until: None,
+            created_at: None,
         };
 
         let scheduled1 = ScheduledCheck {

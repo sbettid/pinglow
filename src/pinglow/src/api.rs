@@ -558,6 +558,7 @@ pub async fn get_check_status(
     user: Authenticated,
     checks: &State<SharedPinglowChecks>,
     client: &State<Arc<Client>>,
+    pinglow_config: &State<PinglowConfig>,
     target_check: &str,
 ) -> Option<Json<SimpleCheckResultDto>> {
     let runnable_checks = checks.read().await;
@@ -575,12 +576,23 @@ pub async fn get_check_status(
     let last_check_result = if let Some(last_check_result) = last_check_result_from_db {
         last_check_result
     } else {
+        let status = if pinglow_common::is_check_stale(
+            None,
+            check.created_at,
+            check.interval,
+            pinglow_config.stale_grace_seconds,
+            Utc::now(),
+        ) {
+            CheckResultStatus::Stale
+        } else {
+            CheckResultStatus::Pending
+        };
         return Some(Json(SimpleCheckResultDto {
             check_name: target_check.to_string(),
             passive: check.passive,
             run_on: check.run_on.clone(),
             output: "Check still needs to be executed".to_owned(),
-            status: CheckResultStatus::Pending,
+            status,
             timestamp: None,
             notifications_muted,
             notifications_muted_until: check.mute_notifications_until,
@@ -588,13 +600,25 @@ pub async fn get_check_status(
     };
 
     let check_status: i16 = last_check_result.get("status");
+    let timestamp: DateTime<Utc> = last_check_result.get("timestamp");
+    let status = if pinglow_common::is_check_stale(
+        Some(timestamp),
+        check.created_at,
+        check.interval,
+        pinglow_config.stale_grace_seconds,
+        Utc::now(),
+    ) {
+        CheckResultStatus::Stale
+    } else {
+        CheckResultStatus::from(check_status)
+    };
     Some(Json(SimpleCheckResultDto {
         check_name: target_check.to_string(),
         passive: check.passive,
         run_on: check.run_on.clone(),
         output: last_check_result.get("output"),
-        status: CheckResultStatus::from(check_status),
-        timestamp: last_check_result.get("timestamp"),
+        status,
+        timestamp: Some(timestamp),
         notifications_muted,
         notifications_muted_until: check.mute_notifications_until,
     }))
@@ -1192,6 +1216,7 @@ mod tests {
             telegram_channels: vec![],
             mute_notifications: None,
             mute_notifications_until: None,
+            created_at: None,
         };
         HashMap::from([("payload".to_owned(), serde_json::to_string(&check).unwrap())])
     }
@@ -1239,6 +1264,7 @@ mod tests {
             telegram_channels: vec![],
             mute_notifications: None,
             mute_notifications_until: None,
+            created_at: None,
         })
     }
 
@@ -1286,6 +1312,7 @@ mod tests {
             telegram_channels: vec![],
             mute_notifications: None,
             mute_notifications_until: None,
+            created_at: None,
         };
 
         let dto = SimpleCheckDto::from(&Arc::new(check));
@@ -1312,6 +1339,7 @@ mod tests {
             telegram_channels: vec![],
             mute_notifications: None,
             mute_notifications_until: None,
+            created_at: None,
         };
 
         let dto = SimpleCheckDto::from(&Arc::new(check));

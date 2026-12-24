@@ -91,6 +91,7 @@ print('active check succeeded')
         telegram_channels: vec![],
         mute_notifications: None,
         mute_notifications_until: None,
+        created_at: None,
     };
     let result = execute_check(
         check,
@@ -168,6 +169,7 @@ print('dedicated Check identity verified')
         telegram_channels: vec![],
         mute_notifications: None,
         mute_notifications_until: None,
+        created_at: None,
     };
     let executor_config = ExecutorConfig {
         base_path: base_path.to_string_lossy().into_owned(),
