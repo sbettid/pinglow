@@ -27,7 +27,7 @@ pub async fn run(
         {
             error!("Error evaluating stale checks: {error}");
         }
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
     }
 }
 
