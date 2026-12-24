@@ -16,7 +16,8 @@ use crate::{
 };
 
 use pinglow_common::{
-    CheckResult, CheckResultStatus, ConcreteTelegramChannel, PinglowCheck, Script,
+    CheckResult, CheckResultStatus, ConcreteTelegramChannel, NotificationPolicy, PinglowCheck,
+    Script,
 };
 
 pub mod api;
@@ -26,6 +27,7 @@ pub mod config;
 pub mod controller;
 pub mod db;
 pub mod error;
+pub mod notifications;
 pub mod results;
 pub mod scheduler;
 pub mod stale;
@@ -183,6 +185,11 @@ pub async fn load_single_runnable_check(
             .creation_timestamp
             .as_ref()
             .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp.0.as_second(), 0)),
+        notification_policy: Some(NotificationPolicy {
+            failure_threshold: check.spec.notificationFailureThreshold.unwrap_or(3),
+            recovery_threshold: check.spec.notificationRecoveryThreshold.unwrap_or(1),
+            flapping_threshold: check.spec.notificationFlappingThreshold.unwrap_or(3),
+        }),
     };
 
     Ok(runnable_check)
@@ -217,7 +224,7 @@ async fn fetch_secrets(
  */
 pub async fn process_check_result(
     result: CheckResult,
-    image_jpg_base64: Option<String>,
+    _image_jpg_base64: Option<String>,
     db_client: &Arc<PostgresClient>,
     http_client: &reqwest::Client,
 ) -> Result<(), Error> {
@@ -238,7 +245,7 @@ pub async fn process_check_result(
         }
     };
 
-    send_check_notification(&result, image_jpg_base64.as_deref(), http_client).await?;
+    notifications::evaluate(&result, db_client, http_client).await?;
     Ok(())
 }
 
@@ -247,8 +254,7 @@ pub(crate) async fn send_check_notification(
     image_jpg_base64: Option<&str>,
     http_client: &reqwest::Client,
 ) -> Result<(), Error> {
-    if result.status != CheckResultStatus::Ok
-        && result.status != CheckResultStatus::Pending
+    if result.status != CheckResultStatus::Pending
         && !notification_mute_state(
             result.mute_notifications,
             result.mute_notifications_until,

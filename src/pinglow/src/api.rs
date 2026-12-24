@@ -417,6 +417,7 @@ async fn agent_submit_result(
         telegram_channels: queued_check.telegram_channels.into(),
         mute_notifications: queued_check.mute_notifications,
         mute_notifications_until: queued_check.mute_notifications_until,
+        notification_policy: queued_check.notification_policy,
     };
     let serialized = serde_json::to_string(&result)
         .map_err(|error| status::Custom(Status::InternalServerError, error.to_string()))?;
@@ -1035,6 +1036,7 @@ pub async fn process_check_result(
         telegram_channels: check.telegram_channels.clone().into(),
         mute_notifications: check.mute_notifications,
         mute_notifications_until: check.mute_notifications_until,
+        notification_policy: check.notification_policy.clone(),
     };
     let http_client = reqwest::Client::new();
 
@@ -1217,6 +1219,7 @@ mod tests {
             mute_notifications: None,
             mute_notifications_until: None,
             created_at: None,
+            notification_policy: None,
         };
         HashMap::from([("payload".to_owned(), serde_json::to_string(&check).unwrap())])
     }
@@ -1265,6 +1268,7 @@ mod tests {
             mute_notifications: None,
             mute_notifications_until: None,
             created_at: None,
+            notification_policy: None,
         })
     }
 
@@ -1313,6 +1317,7 @@ mod tests {
             mute_notifications: None,
             mute_notifications_until: None,
             created_at: None,
+            notification_policy: None,
         };
 
         let dto = SimpleCheckDto::from(&Arc::new(check));
@@ -1340,6 +1345,7 @@ mod tests {
             mute_notifications: None,
             mute_notifications_until: None,
             created_at: None,
+            notification_policy: None,
         };
 
         let dto = SimpleCheckDto::from(&Arc::new(check));

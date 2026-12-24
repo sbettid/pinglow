@@ -126,6 +126,7 @@ mod tests {
             mute_notifications: None,
             mute_notifications_until: None,
             created_at: None,
+            notification_policy: None,
         })
         .unwrap()
     }

@@ -6,7 +6,7 @@ use pinglow_common::{is_check_stale, CheckResult, CheckResultStatus};
 use redis::Client as RedisClient;
 use tokio_postgres::Client as PostgresClient;
 
-use crate::{check::SharedPinglowChecks, send_check_notification};
+use crate::check::SharedPinglowChecks;
 
 pub async fn run(
     shared_checks: SharedPinglowChecks,
@@ -80,8 +80,9 @@ async fn evaluate_stale_checks(
                 telegram_channels: Arc::from(check.telegram_channels.clone()),
                 mute_notifications: check.mute_notifications,
                 mute_notifications_until: check.mute_notifications_until,
+                notification_policy: check.notification_policy.clone(),
             };
-            send_check_notification(&result, None, http_client).await?;
+            crate::notifications::evaluate(&result, postgres_client, http_client).await?;
         }
     }
     Ok(())

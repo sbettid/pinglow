@@ -41,6 +41,43 @@ spec:
 
 Note that a check can send notifications also to more than one `TelegramChannel`.
 
+## Notification policy
+
+Pinglow suppresses repeated unchanged failures and can confirm failures before
+alerting. The policy is configurable per Check:
+
+```yaml
+spec:
+  notificationFailureThreshold: 3
+  notificationRecoveryThreshold: 1
+  notificationFlappingThreshold: 3
+```
+
+- `notificationFailureThreshold` is the number of consecutive non-OK,
+  non-Pending results required before the first failure notification.
+- `notificationRecoveryThreshold` is the number of consecutive OK results
+  required before a recovery notification.
+- `notificationFlappingThreshold` is the number of consecutive status
+  transitions that cause notifications to be suppressed for flapping.
+
+The defaults are `3`, `1`, and `3`. Flapping is counted as consecutive status
+changes; it is intentionally independent of check interval, so short and long
+interval checks can use the same policy. Pending results do not count as
+failure confirmations or status transitions.
+
+An unchanged failure is not sent again. A meaningful escalation can notify
+even after a failure was already confirmed. Once flapping is detected,
+notifications remain suppressed until the Check is stable again; recovery is
+then reported if recovery confirmation is satisfied.
+
+## Stale checks
+
+If an active or passive Check configured with an interval has no result within
+the interval plus `STALE_CHECK_GRACE_SECONDS` (60 seconds by default), it is
+shown and evaluated as `Stale`. Never-run checks use their resource creation
+time as the baseline. Stale transitions use the same notification policy and
+may recover when a fresh result arrives.
+
 ## Muting/Unmuting notifications
 
 Sometimes we would like to avoid notifications for a specific check for a certain period.

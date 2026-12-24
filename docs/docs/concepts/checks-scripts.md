@@ -16,6 +16,12 @@ The basic idea is that monitoring is performed through `Checks` which execute ei
     - `2`: critical
     - `3`: unknown
     - `4`: pending
+    - `5`: stale (derived from missing or overdue results; not stored in check history)
+
+The stale status is available for active and passive checks with an interval.
+It is derived from the latest result (or check creation time if no result
+exists), the configured interval, and the stale grace period. A check with no
+configured interval cannot be stale-detected automatically.
 
 For example, if we would like to monitor a certain service, we could define a `Check` as follows: 
 
@@ -33,7 +39,7 @@ spec:
 ```
 
 As we can see, the `Check` references a standard secret and so its keys and values will be automatically passed as environment variables to the script when it runs.
-Each script Check runs under its own unprivileged UID with a private workspace. Runner credentials are not inherited; only secrets explicitly referenced by that check are passed to its script. The UID mapping is persistent, and workspace ACLs prevent one Check from accessing another Check's virtual environment or files.
+Each script Check runs under its own unprivileged UID with a private workspace. Runner credentials are not inherited; only secrets explicitly referenced by that check are passed to its script. Python virtual environments are reused across runs for a Check when dependencies permit. If `python_requirements` is empty or absent, Pinglow does not install pip or create a requirements-only environment. Private-workspace UID mapping is persistent, and workspace ACLs prevent one Check from accessing another Check's virtual environment or files.
 
 ```yaml
 apiVersion: pinglow.io/v1alpha1

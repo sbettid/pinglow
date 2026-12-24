@@ -99,6 +99,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         config.clone(),
         event_tx,
         shared_original_checks,
+        postgres_client_arc.clone(),
+        redis_client.clone(),
     ));
 
     // Spawn the task which will schedule the checks in a continuous way

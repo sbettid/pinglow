@@ -31,6 +31,7 @@ The runner container starts as UID `0` with only `SETUID` and `SETGID` added and
 | `runner.maxReplicas` | `10` | Maximum number of runners. |
 | `runner.queueLengthThreshold` | `10` | Number of pending checks in the queue that triggers scaling out. |
 | `runner.activationThreshold` | `1` | Number of pending checks needed to activate scaling. |
+| `runner.maxConcurrentChecks` | `1` | Maximum checks executing concurrently in each runner pod. |
 | `runner.pollingInterval` | `15` | How often, in seconds, KEDA checks the queue. |
 | `runner.cooldownPeriod` | `300` | Seconds to wait before scaling down. |
 | `runner.resources` | requests `500m` / `256Mi`, limits `1000m` / `512Mi` | CPU and memory of each runner. |
