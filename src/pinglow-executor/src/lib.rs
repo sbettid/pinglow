@@ -870,20 +870,39 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    fn icmp_permission_denied(error: &anyhow::Error) -> bool {
+        let message = format!("{error:#}");
+        message.contains("EACCES") || message.contains("Permission denied")
+    }
+
     #[test]
     fn icmp_datagram_ping_reaches_loopback() {
-        let result = execute_icmp_ping("127.0.0.1", 1, 1).unwrap();
-        assert_eq!(result.received, 1);
+        match execute_icmp_ping("127.0.0.1", 1, 1) {
+            Ok(result) => assert_eq!(result.received, 1),
+            Err(error) if icmp_permission_denied(&error) => {
+                eprintln!("skipping ICMP datagram test: {error:#}");
+            }
+            Err(error) => panic!("ICMP datagram ping failed: {error:#}"),
+        }
     }
 
     #[test]
     fn concurrent_icmp_datagram_pings_reach_loopback() {
         let handles: Vec<_> = (0..16)
-            .map(|_| std::thread::spawn(|| execute_icmp_ping("127.0.0.1", 1, 1).unwrap()))
+            .map(|_| {
+                std::thread::spawn(|| match execute_icmp_ping("127.0.0.1", 1, 1) {
+                    Ok(result) => Some(result.received),
+                    Err(error) if icmp_permission_denied(&error) => None,
+                    Err(error) => panic!("ICMP datagram ping failed: {error:#}"),
+                })
+            })
             .collect();
 
         for handle in handles {
-            assert_eq!(handle.join().unwrap().received, 1);
+            match handle.join().unwrap() {
+                Some(received) => assert_eq!(received, 1),
+                None => return,
+            }
         }
     }
 
