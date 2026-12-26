@@ -62,6 +62,7 @@ metadata:
   name: pinglow-dev-cluster-ping
 spec:
   groupRef: development
+  runOn: cluster
   interval: 60
   collector:
     type: ping
@@ -75,6 +76,7 @@ metadata:
   name: pinglow-dev-cluster-http
 spec:
   groupRef: development
+  runOn: cluster
   interval: 60
   collector:
     type: http
