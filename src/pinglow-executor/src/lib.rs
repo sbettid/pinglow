@@ -1,8 +1,9 @@
 use std::{
     collections::BTreeMap,
     ffi::{CString, OsString},
-    fs, mem,
+    fs,
     net::{IpAddr, ToSocketAddrs},
+    os::fd::AsRawFd,
     path::Path,
     process::Stdio,
     sync::atomic::{AtomicU16, Ordering},
@@ -12,6 +13,13 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use ipnet::IpNet;
+use nix::sys::{
+    socket::{
+        bind, recvfrom, sendto, setsockopt, sockopt::ReceiveTimeout, AddressFamily, MsgFlags,
+        SockFlag, SockProtocol, SockType, SockaddrIn,
+    },
+    time::TimeVal,
+};
 use pinglow_common::{BuiltinCollector, CheckResult, CheckResultStatus, PinglowCheck};
 use sha2::{Digest, Sha256};
 use tokio::{process::Command, time::timeout};
@@ -464,34 +472,19 @@ fn execute_icmp_ping(host: &str, count: u32, timeout_seconds: u32) -> Result<Icm
         })
         .ok_or_else(|| anyhow!("Ping host did not resolve to an IPv4 address"))?;
 
-    let socket = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, libc::IPPROTO_ICMP) };
-    if socket < 0 {
-        bail!(
-            "Unable to create ICMP datagram socket: {}",
-            std::io::Error::last_os_error()
-        );
-    }
-    let socket_guard = IcmpSocket(socket);
-
-    let timeout = libc::timeval {
-        tv_sec: timeout_seconds as libc::time_t,
-        tv_usec: 0,
-    };
-    if unsafe {
-        libc::setsockopt(
-            socket,
-            libc::SOL_SOCKET,
-            libc::SO_RCVTIMEO,
-            (&timeout as *const libc::timeval).cast(),
-            mem::size_of::<libc::timeval>() as libc::socklen_t,
-        )
-    } < 0
-    {
-        bail!(
-            "Unable to set ICMP socket timeout: {}",
-            std::io::Error::last_os_error()
-        );
-    }
+    let socket = nix::sys::socket::socket(
+        AddressFamily::Inet,
+        SockType::Datagram,
+        SockFlag::empty(),
+        SockProtocol::Icmp,
+    )
+    .context("Unable to create ICMP datagram socket")?;
+    setsockopt(
+        &socket,
+        ReceiveTimeout,
+        &TimeVal::new(timeout_seconds as libc::time_t, 0),
+    )
+    .context("Unable to set ICMP socket timeout")?;
 
     let process_identifier = (std::process::id() & 0xffff) as u16;
     let offset = ICMP_IDENTIFIER_OFFSET.fetch_add(1, Ordering::Relaxed) & 0x3fff;
@@ -499,25 +492,8 @@ fn execute_icmp_ping(host: &str, count: u32, timeout_seconds: u32) -> Result<Icm
     if identifier < 1024 || identifier == u16::MAX {
         identifier = 1024 + (identifier % 64511);
     }
-    let source = libc::sockaddr_in {
-        sin_family: libc::AF_INET as libc::sa_family_t,
-        sin_port: identifier.to_be(),
-        sin_addr: libc::in_addr { s_addr: 0 },
-        sin_zero: [0; 8],
-    };
-    if unsafe {
-        libc::bind(
-            socket,
-            (&source as *const libc::sockaddr_in).cast(),
-            mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-        )
-    } < 0
-    {
-        bail!(
-            "Unable to bind ICMP socket: {}",
-            std::io::Error::last_os_error()
-        );
-    }
+    bind(socket.as_raw_fd(), &SockaddrIn::new(0, 0, 0, 0, identifier))
+        .context("Unable to bind ICMP socket")?;
     let mut rtts = Vec::with_capacity(count as usize);
     for sequence in 1..=count {
         let mut packet = vec![0_u8; 64];
@@ -528,49 +504,23 @@ fn execute_icmp_ping(host: &str, count: u32, timeout_seconds: u32) -> Result<Icm
         let checksum = icmp_checksum(&packet);
         packet[2..4].copy_from_slice(&checksum.to_be_bytes());
 
-        let destination = libc::sockaddr_in {
-            sin_family: libc::AF_INET as libc::sa_family_t,
-            sin_port: 0,
-            sin_addr: libc::in_addr {
-                s_addr: u32::from(address).to_be(),
-            },
-            sin_zero: [0; 8],
-        };
+        let octets = address.octets();
+        let destination = SockaddrIn::new(octets[0], octets[1], octets[2], octets[3], 0);
         let sent_at = Instant::now();
-        let send_result = unsafe {
-            libc::sendto(
-                socket,
-                packet.as_ptr().cast(),
-                packet.len(),
-                0,
-                (&destination as *const libc::sockaddr_in).cast(),
-                mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-            )
-        };
-        if send_result < 0 {
-            let error = std::io::Error::last_os_error();
-            if error.kind() == std::io::ErrorKind::Interrupted {
+        let send_result = sendto(socket.as_raw_fd(), &packet, &destination, MsgFlags::empty());
+        if let Err(error) = send_result {
+            if error == nix::errno::Errno::EINTR {
                 continue;
             }
             return Err(anyhow!("Unable to send ICMP request: {error}"));
         }
 
         let mut response = [0_u8; 128];
-        let mut source = mem::MaybeUninit::<libc::sockaddr_in>::uninit();
-        let mut source_len = mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
-        let receive_result = unsafe {
-            libc::recvfrom(
-                socket,
-                response.as_mut_ptr().cast(),
-                response.len(),
-                0,
-                source.as_mut_ptr().cast(),
-                &mut source_len,
-            )
+        let receive_result = match recvfrom::<SockaddrIn>(socket.as_raw_fd(), &mut response) {
+            Ok(result) => result,
+            Err(_) => continue,
         };
-        if receive_result < 0 {
-            continue;
-        }
+        let receive_result = receive_result.0;
         if receive_result >= 8
             && response[0] == 0
             && response[1] == 0
@@ -588,7 +538,6 @@ fn execute_icmp_ping(host: &str, count: u32, timeout_seconds: u32) -> Result<Icm
         Some(rtts.iter().sum::<f64>() / received as f64)
     };
     let packet_loss_pct = Some((count as f64 - received as f64) * 100.0 / count as f64);
-    drop(socket_guard);
     Ok(IcmpPingResult {
         received,
         average_rtt_ms,
@@ -609,16 +558,6 @@ fn icmp_checksum(packet: &[u8]) -> u16 {
         sum = (sum & 0xffff) + (sum >> 16);
     }
     !(sum as u16)
-}
-
-struct IcmpSocket(libc::c_int);
-
-impl Drop for IcmpSocket {
-    fn drop(&mut self) {
-        unsafe {
-            libc::close(self.0);
-        }
-    }
 }
 
 const HTTP_MAX_REDIRECTS: usize = 3;
