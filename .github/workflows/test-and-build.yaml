@@ -9,7 +9,57 @@ env:
   BINARY_NAME: pinglow
 
 jobs:
+  validate-release-version:
+    name: Validate release versions
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check Cargo and chart appVersion
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import re
+          import tomllib
+          from pathlib import Path
+
+          tag = __import__("os").environ["RELEASE_TAG"]
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", tag):
+              raise SystemExit(f"Unsupported release tag: {tag}")
+
+          expected = tag.removeprefix("v")
+          with Path("Cargo.toml").open("rb") as file:
+              cargo_version = tomllib.load(file)["workspace"]["package"]["version"]
+
+          chart = Path("charts/pinglow/Chart.yaml").read_text()
+
+          def chart_value(key):
+              match = re.search(rf"(?m)^{re.escape(key)}:\s*[\"']?([^\"'\s#]+)", chart)
+              if not match:
+                  raise SystemExit(f"Could not find {key} in charts/pinglow/Chart.yaml")
+              return match.group(1)
+
+          chart_app_version = chart_value("appVersion")
+
+          if cargo_version != expected:
+              raise SystemExit(
+                  f"Cargo workspace version {cargo_version!r} does not match tag {tag}"
+              )
+          if chart_app_version.removeprefix("v") != expected:
+              raise SystemExit(
+                  f"Chart appVersion {chart_app_version!r} does not match tag {tag}"
+              )
+
+          print(
+              f"Release versions match tag {tag}: "
+              f"Cargo={cargo_version}, appVersion={chart_app_version}"
+          )
+          PY
+
   build:
+    needs: validate-release-version
     runs-on: ubuntu-latest
 
     strategy:
@@ -186,8 +236,9 @@ jobs:
             -f ./src/pinglow/Dockerfile.multiarch .
 
   build-doc:
+    needs: validate-release-version
     runs-on: ubuntu-latest
-   
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
