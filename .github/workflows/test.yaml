@@ -19,6 +19,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes python3-venv
 
+      - name: Enable unprivileged ICMP datagram sockets
+        run: sudo sysctl -w net.ipv4.ping_group_range='0 2147483647'
+
       - name: Run tests
         run: cargo test --all
 

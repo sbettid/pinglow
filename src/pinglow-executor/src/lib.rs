@@ -2,14 +2,24 @@ use std::{
     collections::BTreeMap,
     ffi::{CString, OsString},
     fs,
+    net::{IpAddr, ToSocketAddrs},
+    os::fd::AsRawFd,
     path::Path,
     process::Stdio,
-    time::Duration,
+    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use ipnet::IpNet;
+use nix::sys::{
+    socket::{
+        bind, recvfrom, sendto, setsockopt, sockopt::ReceiveTimeout, AddressFamily, MsgFlags,
+        SockFlag, SockProtocol, SockType, SockaddrIn,
+    },
+    time::TimeVal,
+};
 use pinglow_common::{BuiltinCollector, CheckResult, CheckResultStatus, PinglowCheck};
 use sha2::{Digest, Sha256};
 use tokio::{process::Command, time::timeout};
@@ -222,20 +232,10 @@ async fn execute_collector(collector: BuiltinCollector) -> Result<(String, Check
             if timeout_seconds == 0 {
                 bail!("Ping timeout must be greater than zero");
             }
-            let output = Command::new("ping")
-                .args([
-                    "-c",
-                    &count.to_string(),
-                    "-W",
-                    &timeout_seconds.to_string(),
-                    &host,
-                ])
-                .output()
-                .await
-                .context("Ping requires the ping executable to be installed")?;
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let (average_rtt_ms, packet_loss_pct) = parse_ping_metrics(&stdout);
+            let ping_result = execute_icmp_ping(&host, count.into(), timeout_seconds.into())?;
+            if ping_result.received > 0 {
+                let average_rtt_ms = ping_result.average_rtt_ms;
+                let packet_loss_pct = ping_result.packet_loss_pct;
                 let mut metrics = Vec::new();
                 let mut summary = format!("Ping {host}: reachable");
                 if let Some(rtt) = average_rtt_ms {
@@ -454,35 +454,131 @@ fn validate_ping_host(host: &str) -> Result<()> {
     Ok(())
 }
 
-fn parse_ping_metrics(output: &str) -> (Option<f64>, Option<f64>) {
-    let average_rtt_ms = output.lines().find_map(|line| {
-        if !line.starts_with("rtt ") && !line.starts_with("round-trip ") {
-            return None;
-        }
-        let values = line.split('=').nth(1)?.split_whitespace().next()?;
-        values.split('/').nth(1)?.parse().ok()
-    });
+struct IcmpPingResult {
+    received: usize,
+    average_rtt_ms: Option<f64>,
+    packet_loss_pct: Option<f64>,
+}
 
-    let packet_loss_pct = output.lines().find_map(|line| {
-        if !line.contains("packet loss") {
-            return None;
-        }
-        line.split(',').find_map(|field| {
-            let field = field.trim();
-            let percentage = field
-                .strip_suffix("% packet loss")
-                .or_else(|| field.strip_suffix("%packet loss"))?;
-            percentage
-                .rsplit_once(' ')
-                .map(|(_, value)| value)
-                .unwrap_or(percentage)
-                .trim()
-                .parse()
-                .ok()
+static ICMP_IDENTIFIER_OFFSET: AtomicU32 = AtomicU32::new(0);
+static ICMP_PAYLOAD_NONCE: AtomicU64 = AtomicU64::new(0);
+
+const ICMP_IDENTIFIER_MIN: u32 = 1024;
+const ICMP_IDENTIFIER_RANGE: u32 = 64_511;
+const ICMP_BIND_ATTEMPTS: u32 = 128;
+
+fn execute_icmp_ping(host: &str, count: u32, timeout_seconds: u32) -> Result<IcmpPingResult> {
+    let address = (host, 0)
+        .to_socket_addrs()
+        .context("Ping host could not be resolved")?
+        .find_map(|address| match address.ip() {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(_) => None,
         })
-    });
+        .ok_or_else(|| anyhow!("Ping host did not resolve to an IPv4 address"))?;
 
-    (average_rtt_ms, packet_loss_pct)
+    let process_identifier = std::process::id();
+    let mut allocation = None;
+    for _ in 0..ICMP_BIND_ATTEMPTS {
+        let socket = nix::sys::socket::socket(
+            AddressFamily::Inet,
+            SockType::Datagram,
+            SockFlag::empty(),
+            SockProtocol::Icmp,
+        )
+        .context("Unable to create ICMP datagram socket")?;
+        let offset = ICMP_IDENTIFIER_OFFSET.fetch_add(1, Ordering::Relaxed);
+        let identifier =
+            (ICMP_IDENTIFIER_MIN + ((process_identifier ^ offset) % ICMP_IDENTIFIER_RANGE)) as u16;
+        match bind(socket.as_raw_fd(), &SockaddrIn::new(0, 0, 0, 0, identifier)) {
+            Ok(_) => {
+                allocation = Some((socket, identifier));
+                break;
+            }
+            Err(nix::errno::Errno::EADDRINUSE) => {}
+            Err(error) => return Err(anyhow!("Unable to bind ICMP socket: {error}")),
+        }
+    }
+    let (socket, identifier) = allocation
+        .ok_or_else(|| anyhow!("Unable to allocate an available ICMP socket identifier"))?;
+    setsockopt(
+        &socket,
+        ReceiveTimeout,
+        &TimeVal::new(timeout_seconds as libc::time_t, 0),
+    )
+    .context("Unable to set ICMP socket timeout")?;
+    let mut rtts = Vec::with_capacity(count as usize);
+    for sequence in 1..=count {
+        let mut packet = vec![0_u8; 64];
+        packet[0] = 8;
+        packet[1] = 0;
+        packet[4..6].copy_from_slice(&identifier.to_be_bytes());
+        packet[6..8].copy_from_slice(&(sequence as u16).to_be_bytes());
+        packet[8..16].copy_from_slice(
+            &ICMP_PAYLOAD_NONCE
+                .fetch_add(1, Ordering::Relaxed)
+                .to_be_bytes(),
+        );
+        let checksum = icmp_checksum(&packet);
+        packet[2..4].copy_from_slice(&checksum.to_be_bytes());
+
+        let octets = address.octets();
+        let destination = SockaddrIn::new(octets[0], octets[1], octets[2], octets[3], 0);
+        let sent_at = Instant::now();
+        let send_result = sendto(socket.as_raw_fd(), &packet, &destination, MsgFlags::empty());
+        if let Err(error) = send_result {
+            if error == nix::errno::Errno::EINTR {
+                continue;
+            }
+            return Err(anyhow!("Unable to send ICMP request: {error}"));
+        }
+
+        let mut response = [0_u8; 128];
+        let receive_result = match recvfrom::<SockaddrIn>(socket.as_raw_fd(), &mut response) {
+            Ok(result) => result,
+            Err(_) => continue,
+        };
+        let receive_result = receive_result.0;
+        if receive_result >= 8
+            && response[0] == 0
+            && response[1] == 0
+            && u16::from_be_bytes([response[4], response[5]]) == identifier
+            && u16::from_be_bytes([response[6], response[7]]) == sequence as u16
+            && packet
+                .get(8..16)
+                .is_some_and(|payload| response.get(8..16) == Some(payload))
+        {
+            rtts.push(sent_at.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    let received = rtts.len();
+    let average_rtt_ms = if received == 0 {
+        None
+    } else {
+        Some(rtts.iter().sum::<f64>() / received as f64)
+    };
+    let packet_loss_pct = Some((count as f64 - received as f64) * 100.0 / count as f64);
+    Ok(IcmpPingResult {
+        received,
+        average_rtt_ms,
+        packet_loss_pct,
+    })
+}
+
+fn icmp_checksum(packet: &[u8]) -> u16 {
+    let mut sum = 0_u32;
+    let mut chunks = packet.chunks_exact(2);
+    for chunk in &mut chunks {
+        sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+    }
+    if let [last] = chunks.remainder() {
+        sum += (*last as u32) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
 }
 
 const HTTP_MAX_REDIRECTS: usize = 3;
@@ -774,6 +870,42 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    fn icmp_permission_denied(error: &anyhow::Error) -> bool {
+        let message = format!("{error:#}");
+        message.contains("EACCES") || message.contains("Permission denied")
+    }
+
+    #[test]
+    fn icmp_datagram_ping_reaches_loopback() {
+        match execute_icmp_ping("127.0.0.1", 1, 1) {
+            Ok(result) => assert_eq!(result.received, 1),
+            Err(error) if icmp_permission_denied(&error) => {
+                eprintln!("skipping ICMP datagram test: {error:#}");
+            }
+            Err(error) => panic!("ICMP datagram ping failed: {error:#}"),
+        }
+    }
+
+    #[test]
+    fn concurrent_icmp_datagram_pings_reach_loopback() {
+        let handles: Vec<_> = (0..16)
+            .map(|_| {
+                std::thread::spawn(|| match execute_icmp_ping("127.0.0.1", 1, 1) {
+                    Ok(result) => Some(result.received),
+                    Err(error) if icmp_permission_denied(&error) => None,
+                    Err(error) => panic!("ICMP datagram ping failed: {error:#}"),
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            match handle.join().unwrap() {
+                Some(received) => assert_eq!(received, 1),
+                None => return,
+            }
+        }
+    }
+
     #[test]
     fn python_venv_without_requirements_skips_pip() {
         let args = python_venv_args(Path::new("/tmp/check/venv"), &[]);
@@ -827,14 +959,6 @@ mod tests {
         assert_ne!(empty_hash, requests_hash);
         assert_eq!(empty_hash.len(), 64);
         assert_eq!(empty_hash, python_requirements_hash(&[]).unwrap());
-    }
-
-    #[test]
-    fn ping_metrics_are_parsed() {
-        let output = "1 packets transmitted, 1 received, 0% packet loss, time 0ms\nrtt min/avg/max/mdev = 0.026/0.026/0.026/0.000 ms\n";
-        let (rtt, loss) = parse_ping_metrics(output);
-        assert_eq!(rtt, Some(0.026));
-        assert_eq!(loss, Some(0.0));
     }
 
     #[test]
