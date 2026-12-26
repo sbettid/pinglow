@@ -22,7 +22,7 @@ if [[ ! "$USER_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; th
   exit 2
 fi
 
-for command in kind kubectl helm cargo base64; do
+for command in kind kubectl helm cargo base64 docker python3; do
   if ! command -v "$command" >/dev/null 2>&1; then
     echo "Required command not found: $command" >&2
     exit 2
@@ -87,6 +87,60 @@ if kind get clusters | grep -Fxq "$CLUSTER_NAME"; then
   fi
 else
   create_cluster
+fi
+
+KIND_DOCKER_GATEWAY="$(
+  docker network inspect kind 2>/dev/null |
+    python3 -c '
+import json
+import sys
+
+data = json.load(sys.stdin)
+networks = data if isinstance(data, list) else [data]
+network = networks[0] if networks else {}
+
+ipam = network.get("IPAM") or network.get("Ipam") or {}
+configs = ipam.get("Config") or ipam.get("config") or []
+if isinstance(configs, dict):
+    configs = [configs]
+ipam_gateways = []
+for config in configs:
+    gateway = config.get("Gateway") or config.get("gateway")
+    if gateway:
+        ipam_gateways.append(gateway)
+ipv4_gateways = [gateway for gateway in ipam_gateways if ":" not in gateway]
+if ipv4_gateways:
+    print(ipv4_gateways[0])
+    raise SystemExit
+if ipam_gateways:
+    print(ipam_gateways[0])
+    raise SystemExit
+
+for key in ("subnets", "Subnets"):
+    subnets = network.get(key) or []
+    if isinstance(subnets, dict):
+        subnets = [subnets]
+    subnet_gateways = []
+    for subnet in subnets:
+        gateway = subnet.get("gateway") or subnet.get("Gateway")
+        if gateway:
+            subnet_gateways.append(gateway)
+    ipv4_gateways = [gateway for gateway in subnet_gateways if ":" not in gateway]
+    if ipv4_gateways:
+        print(ipv4_gateways[0])
+        raise SystemExit
+    if subnet_gateways:
+        print(subnet_gateways[0])
+        raise SystemExit
+
+gateway = network.get("gateway") or network.get("Gateway")
+if gateway:
+    print(gateway)
+'
+)"
+if [[ -z "$KIND_DOCKER_GATEWAY" ]]; then
+  echo "Could not determine the Kind Docker network gateway." >&2
+  exit 1
 fi
 
 kubectl --context "kind-$CLUSTER_NAME" apply -f "$ROOT_DIR/charts/pinglow/crds/"
@@ -231,7 +285,7 @@ start_port_forward() {
   local pid
 
   kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" \
-    port-forward "service/$service" "$local_port:$remote_port" &
+    port-forward --address 0.0.0.0 "service/$service" "$local_port:$remote_port" &
   pid=$!
   PORT_FORWARD_PIDS+=("$pid")
 
@@ -254,73 +308,106 @@ start_port_forward redis 6379 6379
 start_port_forward pinglow-dev-dependencies-timescaledb 5432 5432
 start_port_forward keycloak 8081 8080
 
-echo "Running Pinglow and its check runner locally against Kind context kind-$CLUSTER_NAME."
-echo "Local runner privilege dropping is $RUNNER_DROP_PRIVILEGES."
-echo "Starting the local dev-host agent for the script and built-in collector examples."
-echo "Start the frontend separately with: cd $ROOT_DIR/../pinglow-frontend/client && npm run dev"
-
+echo "Building local Pinglow images."
+cargo build -p pinglow
+cargo build -p pinglow-runner
+cargo build -p pinglow-agent
 cargo build -p pinglow-executor --bin pinglow-check-launcher
-REDIS_USERNAME=pinglow-runner REDIS_PASSWORD="$REDIS_RUNNER_PASSWORD" \
-  cargo run -p pinglow-runner &
-RUNNER_PID=$!
-REDIS_USERNAME=pinglow-controller cargo run -p pinglow &
-CONTROLLER_PID=$!
 
-for _ in {1..120}; do
-  if ! kill -0 "$CONTROLLER_PID" 2>/dev/null; then
-    echo "The Pinglow controller exited before its API became ready." >&2
-    exit 1
-  fi
-  if (echo >/dev/tcp/127.0.0.1/8000) >/dev/null 2>&1; then
-    break
-  fi
-  sleep 1
-done
+build_dev_image() {
+  local name="$1"
+  local dockerfile="$2"
+  docker buildx build \
+    --platform linux/amd64 \
+    --load \
+    --build-context bin_amd64="$ROOT_DIR/target/debug" \
+    --build-context bin_arm64="$ROOT_DIR/target/debug" \
+    --build-arg BINARY_NAME="$name" \
+    -t "$name:dev" \
+    -f "$dockerfile" \
+    "$ROOT_DIR"
+  kind load docker-image "$name:dev" --name "$CLUSTER_NAME"
+}
 
-if ! (echo >/dev/tcp/127.0.0.1/8000) >/dev/null 2>&1; then
-  echo "Timed out waiting for the local controller API on port 8000." >&2
-  exit 1
-fi
+build_dev_image pinglow "$ROOT_DIR/src/pinglow/Dockerfile.multiarch"
+build_dev_image pinglow-runner "$ROOT_DIR/src/pinglow-runner/Dockerfile.multiarch"
+build_dev_image pinglow-agent "$ROOT_DIR/src/pinglow-agent/Dockerfile.multiarch"
 
-api_key_data=""
-for _ in {1..120}; do
-  api_key_data="$(kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" \
-    get secret pinglow-agent-dev-host-api-key \
-    -o jsonpath='{.data.API_KEY}' 2>/dev/null || true)"
-  if [[ -n "$api_key_data" ]]; then
-    break
-  fi
-  sleep 1
-done
+kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" create secret generic pinglow-db-credentials \
+  --from-literal=DB_HOST=pinglow-dev-dependencies-timescaledb \
+  --from-literal=DB_USER="$DB_USER" \
+  --from-literal=DB_USER_PASSWORD="$DB_USER_PASSWORD" \
+  --dry-run=client -o yaml | kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" apply -f -
 
-if [[ -z "$api_key_data" ]]; then
-  echo "Timed out waiting for the dev-host agent API key Secret." >&2
-  exit 1
-fi
-printf '%s' "$api_key_data" | base64 --decode >"$AGENT_KEY_FILE"
+kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" create secret generic pinglow-oidc \
+  --from-literal=OIDC_ISSUER_URL="http://${KIND_DOCKER_GATEWAY}:8081/realms/pinglow" \
+  --from-literal=OIDC_CLIENT_ID=pinglow \
+  --from-literal=OIDC_CLIENT_SECRET=pinglow-dev-secret \
+  --from-literal=OIDC_REDIRECT_URL=http://localhost:5173/api/auth/callback \
+  --from-literal=OIDC_GROUPS_CLAIM=groups \
+  --from-literal=OIDC_COOKIE_SECURE=false \
+  --dry-run=client -o yaml | kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" apply -f -
 
-AGENT_CHECKS_BASE_PATH="${TMPDIR:-/tmp}/pinglow-dev-agent-checks"
-mkdir -p "$AGENT_CHECKS_BASE_PATH"
-cat >"$AGENT_CONFIG_FILE" <<EOF
-agentId: dev-host
-controllerUrl: http://127.0.0.1:8000
-apiKeyFile: "$AGENT_KEY_FILE"
-allowedChecks:
-  - pinglow-dev-agent-heartbeat
-  - pinglow-dev-host-ping
-  - pinglow-dev-host-http
-  - pinglow-dev-host-disk
-  - pinglow-dev-host-memory
-  - pinglow-dev-host-load
-checksBasePath: "$AGENT_CHECKS_BASE_PATH"
-executionTimeoutSeconds: 120
-dropPrivileges: false
-EOF
-cargo run -p pinglow-agent -- "$AGENT_CONFIG_FILE" &
-AGENT_PID=$!
+kubectl --context "kind-$CLUSTER_NAME" create namespace pinglow-dev-runner \
+  --dry-run=client -o yaml | kubectl --context "kind-$CLUSTER_NAME" apply -f -
+RUNNER_REDIS_PASSWORD="$(kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" \
+  get secret pinglow-dev-dependencies-runner-redis-password \
+  -o jsonpath='{.data.REDIS_PASSWORD}' | base64 --decode)"
+kubectl --context "kind-$CLUSTER_NAME" --namespace pinglow-dev-runner \
+  create secret generic pinglow-dev-dependencies-runner-redis-password \
+  --from-literal=REDIS_PASSWORD="$RUNNER_REDIS_PASSWORD" \
+  --dry-run=client -o yaml |
+  kubectl --context "kind-$CLUSTER_NAME" --namespace pinglow-dev-runner apply -f -
+
+kubectl --context "kind-$CLUSTER_NAME" create namespace pinglow-node-credentials \
+  --dry-run=client -o yaml |
+  kubectl --context "kind-$CLUSTER_NAME" apply -f -
+kubectl --context "kind-$CLUSTER_NAME" wait namespace/pinglow-node-credentials \
+  --for=jsonpath='{.status.phase}'=Active \
+  --timeout=30s
+
+helm template pinglow-dev "$ROOT_DIR/charts/pinglow" \
+  --namespace "$NAMESPACE" \
+  --show-only templates/deployment.yaml \
+  --show-only templates/service.yaml \
+  --show-only templates/service-account.yaml \
+  --show-only templates/runner-namespace.yaml \
+  --show-only templates/runner-deployment.yaml \
+  --show-only templates/node-agent.yaml \
+  --set-string pinglow.image.repository=localhost/pinglow \
+  --set-string pinglow.image.tag=dev \
+  --set-string pinglow.image.pullPolicy=Never \
+  --set-string runner.image.repository=localhost/pinglow-runner \
+  --set-string runner.image.tag=dev \
+  --set-string runner.image.pullPolicy=Never \
+  --set-string runner.namespace=pinglow-dev-runner \
+  --set-string runner.redis.secretName=pinglow-dev-dependencies-runner-redis-password \
+  --set-string redis.secretName=pinglow-dev-dependencies \
+  --set-string pinglow.db.secretName=pinglow-db-credentials \
+  --set timescaledb.enabled=false \
+  --set nodeMonitoring.enabled=true \
+  --set nodeMonitoring.credentialsNamespace=pinglow-node-credentials \
+  --set nodeMonitoring.agentNamespace="$NAMESPACE" \
+  --set-string nodeMonitoring.controllerUrl="http://${KIND_DOCKER_GATEWAY}:8000" \
+  --set nodeMonitoring.allowInsecureHttp=true \
+  --set-string nodeMonitoring.image.repository=localhost/pinglow-agent \
+  --set-string nodeMonitoring.image.tag=dev \
+  --set-string nodeMonitoring.image.pullPolicy=Never \
+  --set-string nodeMonitoring.collectors[0].type=memory \
+  --set-string nodeMonitoring.collectors[0].warningPercent=80 \
+  --set-string nodeMonitoring.collectors[0].criticalPercent=90 |
+  kubectl --context "kind-$CLUSTER_NAME" apply -f -
+
+kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" rollout status deployment/pinglow-dev --timeout=5m
+kubectl --context "kind-$CLUSTER_NAME" --namespace pinglow-dev-runner rollout status deployment/pinglow-dev-runner --timeout=5m
+
+start_port_forward pinglow-dev 8000 80
+echo "Pinglow controller is exposed at http://127.0.0.1:8000."
+echo "Start the frontend manually outside Kind, for example:"
+echo "  cd $ROOT_DIR/../pinglow-frontend/client && SERVER_URL=http://127.0.0.1:8000 npm run dev"
 
 set +e
-wait -n "$RUNNER_PID" "$CONTROLLER_PID" "$AGENT_PID"
+wait -n "${PORT_FORWARD_PIDS[@]}"
 status=$?
 set -e
 exit "$status"

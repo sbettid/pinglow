@@ -19,7 +19,8 @@ spec:
         fsGroup: 10000
       containers:
         - name: {{ .Release.Name }}-runner
-          image: "ghcr.io/sbettid/{{ .Release.Name }}-runner:{{ .Chart.AppVersion }}"
+          image: "{{ .Values.runner.image.repository }}:{{ default .Chart.AppVersion .Values.runner.image.tag }}"
+          imagePullPolicy: {{ .Values.runner.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

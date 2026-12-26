@@ -2,6 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
 spec:
   replicas: 1
   selector:
@@ -15,7 +16,8 @@ spec:
       serviceAccountName: {{ .Release.Name }}
       containers:
         - name: {{ .Release.Name }}
-          image: "ghcr.io/sbettid/{{ .Release.Name }}:{{ .Chart.AppVersion }}"
+          image: "{{ .Values.pinglow.image.repository }}:{{ default .Chart.AppVersion .Values.pinglow.image.tag }}"
+          imagePullPolicy: {{ .Values.pinglow.image.pullPolicy }}
           envFrom:
             - secretRef:
                 name: {{ .Values.pinglow.OidcEnvFromSecret }}

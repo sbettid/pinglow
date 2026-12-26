@@ -9,6 +9,10 @@ redis:
 
 # Pinglow controller configuration
 pinglow:
+  image:
+    repository: ghcr.io/sbettid/pinglow
+    tag: ""
+    pullPolicy: IfNotPresent
   db:
     secretName: "pinglow-db-credentials"
   # TimescaleDB retention policies for hypertables
@@ -27,6 +31,10 @@ pinglow:
 
 # Runner configuration
 runner:
+  image:
+    repository: ghcr.io/sbettid/pinglow-runner
+    tag: ""
+    pullPolicy: IfNotPresent
   # Empty uses <release-name>-runner. Must differ from the release namespace.
   namespace: ""
   # Set false when the runner namespace is provisioned outside this chart.
@@ -66,9 +74,11 @@ nodeMonitoring:
   agentNamespace: "" # defaults to the release namespace
   agentServiceAccount: pinglow-node-agent
   agentDaemonSet: pinglow-node-agent
+  allowInsecureHttp: false
   image:
     repository: ghcr.io/sbettid/pinglow-agent
     tag: ""
+    pullPolicy: IfNotPresent
   controllerUrl: ""
   intervalSeconds: 60
   collectors: []

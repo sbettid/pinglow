@@ -78,8 +78,7 @@ async fn main() -> Result<()> {
         config.node_name = std::env::var("PINGLOW_NODE_NAME").ok();
     }
     if config.controller_url.is_empty() {
-        config.controller_url = std::env::var("PINGLOW_CONTROLLER_URL")
-            .unwrap_or_default();
+        config.controller_url = std::env::var("PINGLOW_CONTROLLER_URL").unwrap_or_default();
     }
     if config.agent_id.is_empty() {
         config.agent_id = std::env::var("PINGLOW_NODE_NAME").unwrap_or_else(|_| "node-agent".to_string());
@@ -261,7 +260,10 @@ fn validate_config(config: &AgentConfig) -> Result<()> {
     }
     let url = reqwest::Url::parse(&config.controller_url)?;
     let is_loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    if url.scheme() != "https" && !(url.scheme() == "http" && is_loopback) {
+    let allow_insecure_http = std::env::var("PINGLOW_ALLOW_INSECURE_HTTP")
+        .map(|value| value.eq_ignore_ascii_case("true") || value == "1")
+        .unwrap_or(false);
+    if url.scheme() != "https" && !(url.scheme() == "http" && (is_loopback || allow_insecure_http)) {
         bail!("controllerUrl must use HTTPS except for localhost development");
     }
     if !config.drop_privileges && !is_loopback && config.kube_token_file.is_none() {

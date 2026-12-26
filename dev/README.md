@@ -1,6 +1,6 @@
 ## Local development with Kind
 
-Run the controller, runner, and a local agent on your machine against a
+Run the controller, runner, dependencies, and node-agent DaemonSet in a
 dedicated Kind cluster:
 
 ```bash
@@ -44,6 +44,36 @@ The helper uses a temporary kubeconfig for this cluster and does not change the
 current kubectl context. Both local execution components need Python 3 with
 the `venv` module for the script examples. The user email must match the email
 of a Keycloak user.
+
+## Controller, runner, and node monitoring in Kind
+
+`./dev/pinglow kind <user-email>` builds and loads local controller, runner,
+and node-agent images, deploys them in Kind, and starts port-forwards for Redis,
+TimescaleDB, Keycloak, and the Pinglow service. Local image tags match the chart
+repositories (`localhost/pinglow:dev`, `localhost/pinglow-runner:dev`,
+`localhost/pinglow-agent:dev`) used by Kind.
+The frontend remains outside the helper and can be started manually in the
+frontend repository.
+
+The helper uses the Kind Docker-network gateway for development service
+addresses and enables HTTP for node agents. No separate node-monitoring script
+or manual image build is required.
+
+After the helper is running, inspect:
+
+```bash
+kubectl get nodes
+kubectl get daemonset,pod -A -l app.kubernetes.io/name=pinglow-node-agent
+kubectl get apikeybindings.pinglow.io -n pinglow-node-credentials
+kubectl get secrets -n pinglow-node-credentials
+kubectl get checks.pinglow.io -A
+kubectl logs -n <agent-namespace> -l app.kubernetes.io/name=pinglow-node-agent
+```
+
+The helper enables memory collectors for every node. Additional
+`nodeMonitoring.checks` are exact-name allowlist entries for user-created
+`Check` resources; the helper does not create those resources. Development HTTP
+is enabled only inside this helper. Production node agents must use HTTPS.
 
 Build or run an individual component with the same helper:
 

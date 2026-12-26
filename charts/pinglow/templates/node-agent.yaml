@@ -42,6 +42,7 @@ spec:
       containers:
         - name: agent
           image: "{{ .Values.nodeMonitoring.image.repository }}:{{ default .Chart.AppVersion .Values.nodeMonitoring.image.tag }}"
+          imagePullPolicy: {{ .Values.nodeMonitoring.image.pullPolicy }}
           args: ["/etc/pinglow-agent/agent.yaml"]
           env:
             - name: PINGLOW_NODE_NAME
@@ -54,6 +55,10 @@ spec:
               value: /host/proc
             - name: PINGLOW_HOST_ROOT
               value: /host/root
+            {{- if .Values.nodeMonitoring.allowInsecureHttp }}
+            - name: PINGLOW_ALLOW_INSECURE_HTTP
+              value: "true"
+            {{- end }}
           volumeMounts:
             - name: config
               mountPath: /etc/pinglow-agent
