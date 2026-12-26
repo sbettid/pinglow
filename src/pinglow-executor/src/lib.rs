@@ -732,7 +732,9 @@ fn worst_status(current: CheckResultStatus, next: CheckResultStatus) -> CheckRes
 }
 
 fn memory_usage() -> Result<(f64, f64)> {
-    let contents = fs::read_to_string("/proc/meminfo").context("reading /proc/meminfo")?;
+    let proc_root = std::env::var("PINGLOW_HOST_PROC_ROOT").unwrap_or_else(|_| "/proc".to_string());
+    let meminfo = format!("{}/meminfo", proc_root.trim_end_matches('/'));
+    let contents = fs::read_to_string(&meminfo).with_context(|| format!("reading {meminfo}"))?;
     let values: BTreeMap<_, _> = contents
         .lines()
         .filter_map(|line| {
@@ -755,7 +757,9 @@ fn memory_usage() -> Result<(f64, f64)> {
 }
 
 fn read_load_averages() -> Result<[f64; 3]> {
-    let contents = fs::read_to_string("/proc/loadavg").context("reading /proc/loadavg")?;
+    let proc_root = std::env::var("PINGLOW_HOST_PROC_ROOT").unwrap_or_else(|_| "/proc".to_string());
+    let loadavg = format!("{}/loadavg", proc_root.trim_end_matches('/'));
+    let contents = fs::read_to_string(&loadavg).with_context(|| format!("reading {loadavg}"))?;
     parse_load_averages(&contents)
 }
 
@@ -791,7 +795,9 @@ struct Mount {
 }
 
 fn read_mounts() -> Result<Vec<Mount>> {
-    let contents = fs::read_to_string("/proc/self/mountinfo").context("reading mount table")?;
+    let proc_root = std::env::var("PINGLOW_HOST_PROC_ROOT").unwrap_or_else(|_| "/proc".to_string());
+    let mountinfo = format!("{}/self/mountinfo", proc_root.trim_end_matches('/'));
+    let contents = fs::read_to_string(&mountinfo).with_context(|| format!("reading mount table {mountinfo}"))?;
     contents
         .lines()
         .map(|line| {
@@ -831,11 +837,17 @@ fn path_matches_mount(path: &str, mount_point: &str) -> bool {
 }
 
 fn disk_usage(path: &str) -> Result<(f64, f64)> {
-    let path_c = CString::new(path).context("disk path contains a NUL byte")?;
+    let host_root = std::env::var("PINGLOW_HOST_ROOT").unwrap_or_default();
+    let host_path = if host_root.is_empty() {
+        path.to_string()
+    } else {
+        format!("{}{}", host_root.trim_end_matches('/'), path)
+    };
+    let path_c = CString::new(host_path.as_str()).context("disk path contains a NUL byte")?;
     let mut stats = unsafe { std::mem::zeroed::<libc::statvfs>() };
     if unsafe { libc::statvfs(path_c.as_ptr(), &mut stats) } != 0 {
         return Err(std::io::Error::last_os_error())
-            .context(format!("reading disk usage for {path}"));
+            .context(format!("reading disk usage for {host_path}"));
     }
     let block_size = stats.f_frsize as f64;
     let total = stats.f_blocks as f64 * block_size;

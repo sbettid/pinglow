@@ -54,6 +54,14 @@ pub async fn start_rocket(
         pinglow_config.clone(),
         auth_state.clone(),
     ));
+    if pinglow_config.node_monitoring_enabled
+        && pinglow_config.node_credentials_namespace != pinglow_config.target_namespace
+    {
+        tokio::spawn(auth::reconcile_api_keys_in_namespace(
+            pinglow_config.node_credentials_namespace.clone(),
+            auth_state.clone(),
+        ));
+    }
     let figment = rocket::Config::figment()
         .merge(("address", "0.0.0.0"))
         .merge(("port", 8000));
@@ -79,6 +87,7 @@ pub async fn start_rocket(
                 unmute_check,
                 process_check_result,
                 schedule_now,
+                auth::agent_enroll,
                 agent_next_job,
                 agent_submit_result
             ],

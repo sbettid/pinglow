@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 struct AgentConfig {
     agent_id: String,
     controller_url: String,
-    api_key_file: PathBuf,
+    api_key_file: Option<PathBuf>,
+    kube_token_file: Option<PathBuf>,
+    node_name: Option<String>,
+    #[serde(default)]
     allowed_checks: Vec<String>,
     checks_base_path: PathBuf,
     #[serde(default = "default_timeout")]
@@ -36,6 +39,13 @@ struct AgentJob {
     target: String,
     expires_at: DateTime<Utc>,
     check: PinglowCheck,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentEnrollment {
+    api_key: String,
+    allowed_checks: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -63,24 +73,56 @@ async fn main() -> Result<()> {
         &fs::read(&config_path).with_context(|| format!("reading {}", config_path.display()))?,
     )
     .with_context(|| format!("parsing {}", config_path.display()))?;
+    let mut config = config;
+    if config.node_name.is_none() {
+        config.node_name = std::env::var("PINGLOW_NODE_NAME").ok();
+    }
+    if config.controller_url.is_empty() {
+        config.controller_url = std::env::var("PINGLOW_CONTROLLER_URL")
+            .unwrap_or_default();
+    }
+    if config.agent_id.is_empty() {
+        config.agent_id = std::env::var("PINGLOW_NODE_NAME").unwrap_or_else(|_| "node-agent".to_string());
+    }
 
     validate_config(&config)?;
     initialize_check_workspaces(
         &config.checks_base_path.to_string_lossy(),
         config.drop_privileges,
     )?;
-    let api_key = fs::read_to_string(&config.api_key_file)
-        .with_context(|| format!("reading API key file {}", config.api_key_file.display()))?
-        .trim()
-        .to_owned();
-    if api_key.is_empty() {
-        bail!("API key file is empty");
-    }
-
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(45))
         .build()?;
     let base_url = config.controller_url.trim_end_matches('/');
+    let (api_key, allowed_checks) = if let Some(token_file) = &config.kube_token_file {
+        let token = fs::read_to_string(token_file)
+            .with_context(|| format!("reading {}", token_file.display()))?
+            .trim()
+            .to_owned();
+        let node_name = config.node_name.clone().ok_or_else(|| anyhow::anyhow!("nodeName is required for Kubernetes enrollment"))?;
+        let response = client
+            .post(format!("{base_url}/agent/enroll"))
+            .json(&serde_json::json!({ "token": token, "nodeName": node_name }))
+            .send()
+            .await
+            .context("Kubernetes agent enrollment request failed")?;
+        if !response.status().is_success() {
+            bail!("Kubernetes agent enrollment failed with HTTP {}", response.status());
+        }
+        let enrollment: AgentEnrollment = response.json().await?;
+        (enrollment.api_key, enrollment.allowed_checks)
+    } else {
+        let api_key_file = config.api_key_file.as_ref().ok_or_else(|| anyhow::anyhow!("apiKeyFile or kubeTokenFile is required"))?;
+        let api_key = fs::read_to_string(api_key_file)
+            .with_context(|| format!("reading {}", api_key_file.display()))?
+            .trim()
+            .to_owned();
+        (api_key, config.allowed_checks.clone())
+    };
+    if api_key.is_empty() {
+        bail!("Agent API key is empty");
+    }
+
     info!("Starting Pinglow agent {}", config.agent_id);
 
     loop {
@@ -135,7 +177,7 @@ async fn main() -> Result<()> {
                 status: CheckResultStatus::CheckError,
                 timestamp: Utc::now(),
             }
-        } else if !config.allowed_checks.iter().any(|name| name == &check_name) {
+        } else if !allowed_checks.iter().any(|name| name == &check_name) {
             AgentResult {
                 target: target.clone(),
                 check_name,
@@ -211,7 +253,7 @@ fn validate_config(config: &AgentConfig) -> Result<()> {
     {
         bail!("agentId must contain only ASCII letters, digits, or hyphens");
     }
-    if config.allowed_checks.is_empty() {
+    if config.kube_token_file.is_none() && config.api_key_file.is_some() && config.allowed_checks.is_empty() {
         bail!("allowedChecks must contain at least one check name");
     }
     if config.execution_timeout_seconds == 0 || config.execution_timeout_seconds > 3600 {
@@ -222,7 +264,7 @@ fn validate_config(config: &AgentConfig) -> Result<()> {
     if url.scheme() != "https" && !(url.scheme() == "http" && is_loopback) {
         bail!("controllerUrl must use HTTPS except for localhost development");
     }
-    if !config.drop_privileges && !is_loopback {
+    if !config.drop_privileges && !is_loopback && config.kube_token_file.is_none() {
         bail!("dropPrivileges may only be disabled for a localhost development controller");
     }
     Ok(())
@@ -236,7 +278,9 @@ mod tests {
         AgentConfig {
             agent_id: "nas".to_owned(),
             controller_url: controller_url.to_owned(),
-            api_key_file: "/tmp/api-key".into(),
+            api_key_file: Some("/tmp/api-key".into()),
+            kube_token_file: None,
+            node_name: None,
             allowed_checks: vec!["disk".to_owned()],
             checks_base_path: "/tmp/checks".into(),
             execution_timeout_seconds: 120,

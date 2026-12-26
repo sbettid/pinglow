@@ -2,7 +2,14 @@ use std::{collections::HashMap, sync::Arc};
 
 use futures::StreamExt;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
-use k8s_openapi::{api::core::v1::Secret, ByteString};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use k8s_openapi::{
+    api::{
+        authentication::v1::{TokenReview, TokenReviewSpec},
+        core::v1::{Node, Pod, Secret},
+    },
+    ByteString,
+};
 use kube::{
     api::{Patch, PatchParams},
     runtime::{
@@ -21,6 +28,7 @@ use rocket::{
     post,
     request::{FromRequest, Outcome},
     response::Redirect,
+    serde::json::Json,
     Request, State,
 };
 use serde::{Deserialize, Serialize};
@@ -28,6 +36,7 @@ use serde_json::Value;
 use tokio::sync::RwLock;
 
 use crate::config::{OidcConfig, PinglowConfig};
+use crate::check::Check;
 use pinglow_common::{redis::check_stream_for_target, ApiKeyBinding, PinglowUserBinding, UserRole};
 
 #[derive(Clone, Debug)]
@@ -165,12 +174,19 @@ pub async fn reconcile_api_keys(
     config: PinglowConfig,
     state: Arc<AuthState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    reconcile_api_keys_in_namespace(config.target_namespace, state).await
+}
+
+pub async fn reconcile_api_keys_in_namespace(
+    namespace: String,
+    state: Arc<AuthState>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let client = Client::try_default().await?;
-    let bindings = Api::<ApiKeyBinding>::namespaced(client.clone(), &config.target_namespace);
+    let bindings = Api::<ApiKeyBinding>::namespaced(client.clone(), &namespace);
     let context = Arc::new(ApiKeyContext {
         client,
         state,
-        namespace: config.target_namespace,
+        namespace,
     });
     Controller::new(bindings, watcher::Config::default())
         .run(reconcile_api_key, api_key_error_policy, context)
@@ -288,6 +304,156 @@ async fn reconcile_api_key(
             ApiKeyReconcileError::Finalizer(error.to_string())
         },
     )
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentEnrollmentRequest {
+    token: String,
+    node_name: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentEnrollmentResponse {
+    api_key: String,
+    allowed_checks: Vec<String>,
+}
+
+fn node_resource_name(node: &str) -> String {
+    let mut name = node
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '.' {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    while name.contains("--") {
+        name = name.replace("--", "-");
+    }
+    name.trim_matches(|ch| ch == '-' || ch == '.').to_string()
+}
+
+#[post("/agent/enroll", data = "<request>")]
+pub async fn agent_enroll(
+    config: &State<PinglowConfig>,
+    request: Json<AgentEnrollmentRequest>,
+) -> Result<Json<AgentEnrollmentResponse>, Status> {
+    if !config.node_monitoring_enabled {
+        return Err(Status::NotFound);
+    }
+
+    let client = Client::try_default().await.map_err(|_| Status::InternalServerError)?;
+    let review: TokenReview = Api::<TokenReview>::all(client.clone())
+        .create(
+            &Default::default(),
+            &TokenReview {
+                metadata: Default::default(),
+                spec: TokenReviewSpec {
+                    audiences: Some(vec![config.node_enrollment_audience.clone()]),
+                    token: request.token.clone(),
+                },
+                status: None,
+            },
+        )
+        .await
+        .map_err(|_| Status::Unauthorized)?;
+    let authenticated = review
+        .status
+        .as_ref()
+        .and_then(|status| status.authenticated)
+        .unwrap_or(false);
+    let audiences = review
+        .status
+        .as_ref()
+        .and_then(|status| status.audiences.as_ref())
+        .map(|audiences| audiences.iter().any(|audience| audience == &config.node_enrollment_audience))
+        .unwrap_or(false);
+    if !authenticated || !audiences {
+        return Err(Status::Unauthorized);
+    }
+
+    let claims = decode_unverified_sa_claims(&request.token).ok_or(Status::Unauthorized)?;
+    let pod_name = claims
+        .pointer("/kubernetes.io/pod/name")
+        .and_then(Value::as_str)
+        .ok_or(Status::Unauthorized)?;
+    let pod_namespace = claims
+        .pointer("/kubernetes.io/namespace")
+        .and_then(Value::as_str)
+        .or_else(|| claims.pointer("/kubernetes.io/pod/namespace").and_then(Value::as_str))
+        .ok_or(Status::Unauthorized)?;
+    let pod_uid = claims.pointer("/kubernetes.io/pod/uid").and_then(Value::as_str);
+    let claimed_node = claims
+        .pointer("/kubernetes.io/node/name")
+        .and_then(Value::as_str)
+        .ok_or(Status::Unauthorized)?;
+    let service_account = claims
+        .pointer("/kubernetes.io/serviceaccount/name")
+        .and_then(Value::as_str)
+        .ok_or(Status::Unauthorized)?;
+    if pod_namespace != config.node_agent_namespace
+        || service_account != config.node_agent_service_account
+        || claimed_node != request.node_name
+    {
+        return Err(Status::Forbidden);
+    }
+
+    let pod_api: Api<Pod> = Api::namespaced(client.clone(), &config.node_agent_namespace);
+    let pod = pod_api.get(pod_name).await.map_err(|_| Status::Unauthorized)?;
+    if pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref()) != Some(request.node_name.as_str()) {
+        return Err(Status::Forbidden);
+    }
+    if pod.metadata.uid.as_deref().is_some() && pod.metadata.uid.as_deref() != pod_uid {
+        return Err(Status::Forbidden);
+    }
+    let is_daemonset_pod = pod.metadata.owner_references.as_ref().map(|owners| {
+        owners.iter().any(|owner| owner.kind == "DaemonSet" && owner.name == config.node_agent_daemonset)
+    }).unwrap_or(false);
+    if !is_daemonset_pod {
+        return Err(Status::Forbidden);
+    }
+    let node_api: Api<Node> = Api::all(client.clone());
+    node_api.get(&request.node_name).await.map_err(|_| Status::Forbidden)?;
+
+    let binding_name = format!("pinglow-node-{}", node_resource_name(&request.node_name));
+    let secret_api: Api<Secret> =
+        Api::namespaced(client.clone(), &config.node_credentials_namespace);
+    let secret = secret_api
+        .get(&format!("{binding_name}-api-key"))
+        .await
+        .map_err(|_| Status::NotFound)?;
+    let api_key = secret
+        .data
+        .as_ref()
+        .and_then(|data| data.get("API_KEY"))
+        .map(|value| String::from_utf8_lossy(&value.0).to_string())
+        .ok_or(Status::NotFound)?;
+
+    let checks_api: Api<Check> = Api::namespaced(client.clone(), &config.target_namespace);
+    let mut allowed_checks = Vec::new();
+    let additional_allowed = config.node_monitoring_checks.iter().map(String::as_str).collect::<std::collections::HashSet<_>>();
+    for check in checks_api.list(&Default::default()).await.map_err(|_| Status::InternalServerError)? {
+        let run_on = check.spec.runOn.as_deref();
+        let name = check.metadata.name.unwrap_or_default();
+        let targets_node = run_on == Some(format!("agent/{}", request.node_name).as_str());
+        let targets_cluster = run_on == Some("agent/kube-cluster");
+        if (targets_node || targets_cluster) && (additional_allowed.contains(name.as_str()) || name.starts_with("pinglow-node-")) {
+            allowed_checks.push(name);
+        }
+    }
+    allowed_checks.sort();
+    allowed_checks.dedup();
+    Ok(Json(AgentEnrollmentResponse { api_key, allowed_checks }))
+}
+
+fn decode_unverified_sa_claims(token: &str) -> Option<Value> {
+    let payload = token.split('.').nth(1)?;
+    let decoded = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    serde_json::from_slice(&decoded).ok()
 }
 
 fn api_key_error_policy(

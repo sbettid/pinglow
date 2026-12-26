@@ -59,10 +59,32 @@ spec:
                value: "redis"
              - name: REDIS_USERNAME
                value: "pinglow-controller"
+             - name: NAMESPACE
+               value: {{ .Release.Namespace | quote }}
              - name: DB_RETENTION_CHECK_RESULTS
                value: {{ .Values.pinglow.dbRetentionCheckResults | quote }}
              - name: DB_RETENTION_PERF_DATA
                value: {{ .Values.pinglow.dbRetentionPerfData | quote }}
+             {{- if .Values.nodeMonitoring.enabled }}
+             - name: NODE_MONITORING_ENABLED
+               value: "true"
+             - name: NODE_CREDENTIALS_NAMESPACE
+               value: {{ .Values.nodeMonitoring.credentialsNamespace | quote }}
+             - name: NODE_AGENT_NAMESPACE
+               value: {{ default .Release.Namespace .Values.nodeMonitoring.agentNamespace | quote }}
+             - name: NODE_AGENT_SERVICE_ACCOUNT
+               value: {{ .Values.nodeMonitoring.agentServiceAccount | quote }}
+             - name: NODE_AGENT_DAEMONSET
+               value: {{ .Values.nodeMonitoring.agentDaemonSet | quote }}
+             - name: NODE_ENROLLMENT_AUDIENCE
+               value: {{ .Values.nodeMonitoring.enrollmentAudience | quote }}
+             - name: NODE_MONITORING_COLLECTORS
+               value: {{ .Values.nodeMonitoring.collectors | toJson | quote }}
+             - name: NODE_MONITORING_CHECKS
+               value: {{ .Values.nodeMonitoring.checks | toJson | quote }}
+             - name: NODE_MONITORING_INTERVAL
+               value: {{ .Values.nodeMonitoring.intervalSeconds | quote }}
+             {{- end }}
              {{- if .Values.pinglow.extraCAConfigMap }}
              - name: OIDC_EXTRA_CA_CERT_PATH
                value: /custom-ca/ca.crt

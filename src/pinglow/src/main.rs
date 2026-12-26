@@ -126,6 +126,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         config.stale_grace_seconds,
     ));
 
+    if config.node_monitoring_enabled {
+        let node_config = config.clone();
+        tokio::spawn(async move {
+            if let Err(error) = pinglow::node_monitoring::run(node_config).await {
+                error!("Node monitoring reconciler stopped: {error}");
+            }
+        });
+    }
+
     // Spawn the task to host Rocket to handle API requests
     let (rocket, rocket_shutdown) =
         start_rocket(config, shared_checks.clone(), postgres_client_arc.clone()).await?;

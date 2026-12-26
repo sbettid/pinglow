@@ -28,6 +28,7 @@ pub mod controller;
 pub mod db;
 pub mod error;
 pub mod notifications;
+pub mod node_monitoring;
 pub mod results;
 pub mod scheduler;
 pub mod stale;
