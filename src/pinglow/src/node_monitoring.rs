@@ -3,7 +3,7 @@ use std::time::Duration;
 use k8s_openapi::api::core::v1::Node;
 use kube::{
     api::{ListParams, Patch, PatchParams},
-    Api, Client,
+    Api, Client, Resource,
 };
 use log::{error, info, warn};
 use pinglow_common::{BuiltinCollector, UserRole};
@@ -103,6 +103,8 @@ async fn reconcile_once(
             warn!("Node name cannot be converted to a Pinglow target: {node_name}");
             continue;
         }
+        // Kubernetes garbage-collects these objects when the Node is deleted.
+        let owners = node.owner_ref(&()).map(|owner| vec![owner]);
         let binding_name = format!("pinglow-node-{target}");
         let binding = ApiKeyBinding::new(
             &binding_name,
@@ -123,6 +125,7 @@ async fn reconcile_once(
             },
         );
         let mut binding = binding;
+        binding.metadata.owner_references = owners.clone();
         binding.metadata.namespace = Some(config.node_credentials_namespace.clone());
         binding.metadata.labels = Some(
             [
@@ -148,6 +151,7 @@ async fn reconcile_once(
                 displayName: node_name.clone(),
             },
         );
+        group.metadata.owner_references = owners.clone();
         group.metadata.namespace = Some(config.target_namespace.clone());
         group_api
             .patch(
@@ -178,6 +182,7 @@ async fn reconcile_once(
                     passive: false,
                 },
             );
+            check.metadata.owner_references = owners.clone();
             check.metadata.namespace = Some(config.target_namespace.clone());
             check.metadata.labels = Some(
                 [
