@@ -17,7 +17,7 @@ use crate::{
 };
 use pinglow_common::ApiKeyBinding;
 
-fn resource_name(node: &str) -> String {
+pub(crate) fn resource_name(node: &str) -> String {
     let mut name = node
         .chars()
         .map(|ch| {
@@ -280,6 +280,11 @@ async fn reconcile_node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_names_become_resource_names() {
+        assert_eq!(resource_name("Node_A.example--1."), "node-a.example-1");
+    }
 
     #[test]
     fn cluster_target_is_opt_in() {

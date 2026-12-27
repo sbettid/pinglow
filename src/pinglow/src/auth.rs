@@ -37,6 +37,7 @@ use tokio::sync::RwLock;
 
 use crate::check::Check;
 use crate::config::{OidcConfig, PinglowConfig};
+use crate::node_monitoring::resource_name;
 use pinglow_common::{redis::check_stream_for_target, ApiKeyBinding, PinglowUserBinding, UserRole};
 
 #[derive(Clone, Debug)]
@@ -323,23 +324,6 @@ pub struct AgentEnrollmentResponse {
     allowed_checks: Vec<String>,
 }
 
-fn node_resource_name(node: &str) -> String {
-    let mut name = node
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '.' {
-                ch.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>();
-    while name.contains("--") {
-        name = name.replace("--", "-");
-    }
-    name.trim_matches(|ch| ch == '-' || ch == '.').to_string()
-}
-
 fn review_accepts_audience(status: Option<&TokenReviewStatus>, expected: &str) -> bool {
     status.is_some_and(|status| {
         status.authenticated == Some(true)
@@ -460,7 +444,7 @@ pub async fn agent_enroll(
         .await
         .map_err(|_| Status::Forbidden)?;
 
-    let binding_name = format!("pinglow-node-{}", node_resource_name(&request.node_name));
+    let binding_name = format!("pinglow-node-{}", resource_name(&request.node_name));
     let secret_api: Api<Secret> =
         Api::namespaced(client.clone(), &config.node_credentials_namespace);
     let secret = secret_api
