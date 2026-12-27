@@ -1,12 +1,9 @@
 # syntax=docker/dockerfile:1.29
-# Set by BuildKit for each target platform; selects the matching build context.
-ARG TARGETARCH
-
-FROM bin_${TARGETARCH} AS binaries
 
 FROM debian:bookworm-slim
 
 ARG BINARY_NAME
+ARG TARGETARCH
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
@@ -19,8 +16,19 @@ RUN addgroup --system --gid 10000 pinglow-runner && \
     adduser --system --uid 10001 --ingroup pinglow-check --home /nonexistent \
       --no-create-home --disabled-password --disabled-login pinglow-check
 
-COPY --from=binaries ${BINARY_NAME} /usr/local/bin/pinglow-runner
-COPY --from=binaries pinglow-check-launcher /usr/local/bin/pinglow-check-launcher
+COPY --from=bin_amd64 ${BINARY_NAME} /tmp/amd64/${BINARY_NAME}
+COPY --from=bin_arm64 ${BINARY_NAME} /tmp/arm64/${BINARY_NAME}
+COPY --from=bin_amd64 pinglow-check-launcher /tmp/amd64/pinglow-check-launcher
+COPY --from=bin_arm64 pinglow-check-launcher /tmp/arm64/pinglow-check-launcher
+
+RUN case "${TARGETARCH}" in \
+      amd64) binary_dir=/tmp/amd64 ;; \
+      arm64) binary_dir=/tmp/arm64 ;; \
+      *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac && \
+    install -m 755 "$binary_dir/${BINARY_NAME}" /usr/local/bin/pinglow-runner && \
+    install -m 755 "$binary_dir/pinglow-check-launcher" /usr/local/bin/pinglow-check-launcher && \
+    rm -rf /tmp/amd64 /tmp/arm64
 
 RUN chown pinglow-runner:pinglow-runner /usr/local/bin/pinglow-runner && \
     chmod 755 /usr/local/bin/pinglow-runner && \

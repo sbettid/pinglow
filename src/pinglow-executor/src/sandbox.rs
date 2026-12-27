@@ -556,7 +556,7 @@ fn set_named_user_acl(path: &Path, check_uid: u32, owner: u16, user: u16) -> Res
     let result = unsafe {
         libc::setxattr(
             path_cstr.as_ptr(),
-            b"system.posix_acl_access\0".as_ptr().cast(),
+            c"system.posix_acl_access".as_ptr().cast(),
             acl.as_ptr().cast(),
             acl.len(),
             0,

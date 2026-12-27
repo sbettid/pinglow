@@ -44,12 +44,6 @@ fn collector_name(collector: &BuiltinCollector) -> &'static str {
     }
 }
 
-fn node_targets(node_name: &str, cluster_checks: bool) -> Vec<String> {
-    std::iter::once(node_name.to_string())
-        .chain(cluster_checks.then(|| "kube-cluster".to_string()))
-        .collect()
-}
-
 fn node_check(
     config: &PinglowConfig,
     node_name: &str,
@@ -214,7 +208,7 @@ async fn reconcile_node(
             secret_name: Some(format!("{binding_name}-api-key")),
             check_groups: None,
             agent_target: None,
-            agent_targets: Some(node_targets(&node_name, config.node_cluster_checks)),
+            agent_targets: Some(vec![node_name.clone(), "kube-cluster".to_string()]),
         },
     );
     let mut binding = binding;
@@ -284,12 +278,6 @@ mod tests {
     #[test]
     fn node_names_become_resource_names() {
         assert_eq!(resource_name("Node_A.example--1."), "node-a.example-1");
-    }
-
-    #[test]
-    fn cluster_target_is_opt_in() {
-        assert_eq!(node_targets("node-a", false), ["node-a"]);
-        assert_eq!(node_targets("node-a", true), ["node-a", "kube-cluster"]);
     }
 
     #[test]

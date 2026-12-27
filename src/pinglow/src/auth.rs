@@ -479,7 +479,7 @@ pub async fn agent_enroll(
             .is_some_and(|value| value == "true");
         let name = check.metadata.name.unwrap_or_default();
         let targets_node = run_on == Some(format!("agent/{}", request.node_name).as_str());
-        let targets_cluster = config.node_cluster_checks && run_on == Some("agent/kube-cluster");
+        let targets_cluster = run_on == Some("agent/kube-cluster");
         if (targets_node || targets_cluster)
             && (additional_allowed.contains(name.as_str()) || is_node_check)
         {

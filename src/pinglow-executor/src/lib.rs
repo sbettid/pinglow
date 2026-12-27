@@ -104,21 +104,12 @@ async fn execute_script(
         )?;
         ensure_success(command, "creating Python virtual environment").await?;
     } else if previous_requirements_hash.as_deref() != Some(requirements_hash.as_str()) {
-        if python_requirements.is_empty() && venv_path.join("bin/pip").is_file() {
-            let command = check_command(
-                &sandbox,
-                "python3",
-                python_venv_clear_args(&venv_path, &python_requirements),
-            )?;
-            ensure_success(command, "creating Python virtual environment").await?;
-        } else if !python_requirements.is_empty() && !venv_path.join("bin/pip").is_file() {
-            let command = check_command(
-                &sandbox,
-                "python3",
-                python_venv_clear_args(&venv_path, &python_requirements),
-            )?;
-            ensure_success(command, "creating Python virtual environment").await?;
-        }
+        let command = check_command(
+            &sandbox,
+            "python3",
+            python_venv_clear_args(&venv_path, &python_requirements),
+        )?;
+        ensure_success(command, "creating Python virtual environment").await?;
     }
 
     if !python_requirements.is_empty()
@@ -303,7 +294,7 @@ async fn execute_collector(collector: BuiltinCollector) -> Result<(String, Check
             if let (Some(path), Some(expected)) = (json_path.as_deref(), json_expected.as_deref()) {
                 let json: serde_json::Value =
                     serde_json::from_str(&body).context("HTTP response body is not valid JSON")?;
-                let actual = json_path_value(&json, &path)
+                let actual = json_path_value(&json, path)
                     .ok_or_else(|| anyhow!("JSON path '{path}' was not found"))?;
                 let expected: serde_json::Value = serde_json::from_str(expected)
                     .unwrap_or_else(|_| serde_json::Value::String(expected.to_owned()));
@@ -568,11 +559,11 @@ fn execute_icmp_ping(host: &str, count: u32, timeout_seconds: u32) -> Result<Icm
 
 fn icmp_checksum(packet: &[u8]) -> u16 {
     let mut sum = 0_u32;
-    let mut chunks = packet.chunks_exact(2);
-    for chunk in &mut chunks {
+    let chunks = packet.as_chunks::<2>();
+    for chunk in &mut chunks.0.iter() {
         sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
     }
-    if let [last] = chunks.remainder() {
+    if let [last] = chunks.1 {
         sum += (*last as u32) << 8;
     }
     while sum >> 16 != 0 {
