@@ -84,6 +84,25 @@ nodeMonitoring:
     pullPolicy: IfNotPresent
   controllerUrl: ""
   intervalSeconds: 60
+  # Checks created automatically for every node. Empty creates none.
+  # Supported types: memory, disk and load. Thresholds must be numbers,
+  # not strings (with Helm, use --set rather than --set-string for them).
+  # They are automatically grouped per node.
+  # Example (replace `collectors: []` with):
+  # collectors:
+  #   - type: memory
+  #     warningPercent: 80
+  #     criticalPercent: 90
+  #   - type: disk
+  #     paths: ["/"]                    # paths on the node
+  #     excludeMountPoints: []          # optional
+  #     excludeFilesystemTypes: []      # optional
+  #     warningPercent: 80
+  #     criticalPercent: 90
+  #   - type: load
+  #     periodMinutes: 5                # optional: 1 (default), 5 or 15
+  #     warningLoad: 4                  # absolute load average, not a percentage
+  #     criticalLoad: 8                 # tune to the node's CPU count
   collectors: []
   # Exact names of additional Check resources created separately by the user.
   checks: []

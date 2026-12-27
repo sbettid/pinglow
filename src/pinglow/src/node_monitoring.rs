@@ -9,8 +9,7 @@ use log::{error, info, warn};
 use pinglow_common::{BuiltinCollector, UserRole};
 
 use crate::{
-    check::Check,
-    check::CheckSpec,
+    check::{Check, CheckGroup, CheckGroupSpec, CheckSpec},
     config::PinglowConfig,
 };
 use pinglow_common::ApiKeyBinding;
@@ -18,7 +17,13 @@ use pinglow_common::ApiKeyBinding;
 fn resource_name(node: &str) -> String {
     let mut name = node
         .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' || ch == '.' { ch.to_ascii_lowercase() } else { '-' })
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '.' {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect::<String>();
     while name.contains("--") {
         name = name.replace("--", "-");
@@ -41,23 +46,34 @@ pub async fn run(config: PinglowConfig) -> Result<(), Box<dyn std::error::Error 
         return Ok(());
     }
     let client = Client::try_default().await?;
-    let collectors: Vec<BuiltinCollector> =
-        serde_json::from_str(&std::env::var("NODE_MONITORING_COLLECTORS").unwrap_or_else(|_| "[]".to_string()))
-            .unwrap_or_default();
+    let mut collectors: Vec<BuiltinCollector> = serde_json::from_str(
+        &std::env::var("NODE_MONITORING_COLLECTORS").unwrap_or_else(|_| "[]".to_string()),
+    )
+    .map_err(|error| format!("invalid NODE_MONITORING_COLLECTORS: {error}"))?;
+
+    collectors.retain(|collector| {
+        let supported = matches!(
+            collector,
+            BuiltinCollector::Disk { .. }
+                | BuiltinCollector::Memory { .. }
+                | BuiltinCollector::Load { .. }
+        );
+        if !supported {
+            warn!(
+                "Ignoring unsupported automatic collector: {}",
+                collector_name(collector)
+            );
+        }
+        supported
+    });
+
     let interval = std::env::var("NODE_MONITORING_INTERVAL")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(60);
 
     loop {
-        if let Err(error) = reconcile_once(
-            &client,
-            &config,
-            &collectors,
-            interval,
-        )
-        .await
-        {
+        if let Err(error) = reconcile_once(&client, &config, &collectors, interval).await {
             error!("Node monitoring reconciliation failed: {error}");
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
@@ -75,10 +91,13 @@ async fn reconcile_once(
     let credential_api: Api<ApiKeyBinding> =
         Api::namespaced(client.clone(), &config.node_credentials_namespace);
     let check_api: Api<Check> = Api::namespaced(client.clone(), &config.target_namespace);
+    let group_api: Api<CheckGroup> = Api::namespaced(client.clone(), &config.target_namespace);
 
     let node_count = node_list.items.len();
     for node in node_list.items {
-        let Some(node_name) = node.metadata.name.clone() else { continue };
+        let Some(node_name) = node.metadata.name.clone() else {
+            continue;
+        };
         let target = resource_name(&node_name);
         if target.is_empty() {
             warn!("Node name cannot be converted to a Pinglow target: {node_name}");
@@ -97,8 +116,14 @@ async fn reconcile_once(
         );
         let mut binding = binding;
         binding.metadata.namespace = Some(config.node_credentials_namespace.clone());
-        binding.metadata.labels = Some([("pinglow.io/node-monitoring".to_string(), "true".to_string()),
-            ("pinglow.io/node".to_string(), node_name.clone())].into_iter().collect());
+        binding.metadata.labels = Some(
+            [
+                ("pinglow.io/node-monitoring".to_string(), "true".to_string()),
+                ("pinglow.io/node".to_string(), node_name.clone()),
+            ]
+            .into_iter()
+            .collect(),
+        );
         credential_api
             .patch(
                 &binding_name,
@@ -107,13 +132,30 @@ async fn reconcile_once(
             )
             .await?;
 
+        let group_name = format!("pinglow-node-{target}");
+
+        let mut group = CheckGroup::new(
+            &group_name,
+            CheckGroupSpec {
+                displayName: node_name.clone(),
+            },
+        );
+        group.metadata.namespace = Some(config.target_namespace.clone());
+        group_api
+            .patch(
+                &group_name,
+                &PatchParams::apply("pinglow-node-monitoring"),
+                &Patch::Apply(&group),
+            )
+            .await?;
+
         for collector in collectors {
             let kind = collector_name(collector);
-            let check_name = format!("pinglow-node-{target}-{kind}");
+            let check_name = format!("{target}-{kind}");
             let mut check = Check::new(
                 &check_name,
                 CheckSpec {
-                    groupRef: None,
+                    groupRef: Some(group_name.clone()),
                     scriptRef: None,
                     collector: Some(collector.clone()),
                     runOn: Some(format!("agent/{node_name}")),
@@ -129,8 +171,14 @@ async fn reconcile_once(
                 },
             );
             check.metadata.namespace = Some(config.target_namespace.clone());
-            check.metadata.labels = Some([("pinglow.io/node-monitoring".to_string(), "true".to_string()),
-                ("pinglow.io/node".to_string(), node_name.clone())].into_iter().collect());
+            check.metadata.labels = Some(
+                [
+                    ("pinglow.io/node-monitoring".to_string(), "true".to_string()),
+                    ("pinglow.io/node".to_string(), node_name.clone()),
+                ]
+                .into_iter()
+                .collect(),
+            );
             check_api
                 .patch(
                     &check_name,

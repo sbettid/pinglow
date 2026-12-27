@@ -17,6 +17,9 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         fsGroup: 10000
+        sysctls:
+          - name: net.ipv4.ping_group_range
+            value: "10000 10001"
       containers:
         - name: {{ .Release.Name }}-runner
           image: "{{ .Values.runner.image.repository }}:{{ default .Chart.AppVersion .Values.runner.image.tag }}"

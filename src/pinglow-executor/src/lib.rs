@@ -204,7 +204,7 @@ async fn ensure_success(mut command: Command, action: &str) -> Result<()> {
         .stderr(Stdio::piped())
         .output()
         .await
-        .with_context(|| format!("{action}"))?;
+        .with_context(|| action.to_string())?;
     if !output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -504,7 +504,7 @@ fn execute_icmp_ping(host: &str, count: u32, timeout_seconds: u32) -> Result<Icm
     setsockopt(
         &socket,
         ReceiveTimeout,
-        &TimeVal::new(timeout_seconds as libc::time_t, 0),
+        &TimeVal::new(timeout_seconds.into(), 0),
     )
     .context("Unable to set ICMP socket timeout")?;
     let mut rtts = Vec::with_capacity(count as usize);
@@ -797,7 +797,8 @@ struct Mount {
 fn read_mounts() -> Result<Vec<Mount>> {
     let proc_root = std::env::var("PINGLOW_HOST_PROC_ROOT").unwrap_or_else(|_| "/proc".to_string());
     let mountinfo = format!("{}/self/mountinfo", proc_root.trim_end_matches('/'));
-    let contents = fs::read_to_string(&mountinfo).with_context(|| format!("reading mount table {mountinfo}"))?;
+    let contents = fs::read_to_string(&mountinfo)
+        .with_context(|| format!("reading mount table {mountinfo}"))?;
     contents
         .lines()
         .map(|line| {

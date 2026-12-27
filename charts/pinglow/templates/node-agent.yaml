@@ -39,6 +39,10 @@ spec:
       serviceAccountName: {{ .Values.nodeMonitoring.agentServiceAccount }}
       hostPID: false
       hostNetwork: false
+      securityContext:
+        sysctls:
+          - name: net.ipv4.ping_group_range
+            value: "10000 10001"
       containers:
         - name: agent
           image: "{{ .Values.nodeMonitoring.image.repository }}:{{ default .Chart.AppVersion .Values.nodeMonitoring.image.tag }}"

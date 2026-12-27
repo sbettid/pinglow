@@ -1,8 +1,8 @@
 use std::{collections::HashMap, sync::Arc};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures::StreamExt;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use k8s_openapi::{
     api::{
         authentication::v1::{TokenReview, TokenReviewSpec},
@@ -35,8 +35,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::RwLock;
 
-use crate::config::{OidcConfig, PinglowConfig};
 use crate::check::Check;
+use crate::config::{OidcConfig, PinglowConfig};
 use pinglow_common::{redis::check_stream_for_target, ApiKeyBinding, PinglowUserBinding, UserRole};
 
 #[derive(Clone, Debug)]
@@ -346,7 +346,9 @@ pub async fn agent_enroll(
         return Err(Status::NotFound);
     }
 
-    let client = Client::try_default().await.map_err(|_| Status::InternalServerError)?;
+    let client = Client::try_default()
+        .await
+        .map_err(|_| Status::InternalServerError)?;
     let review: TokenReview = Api::<TokenReview>::all(client.clone())
         .create(
             &Default::default(),
@@ -370,7 +372,11 @@ pub async fn agent_enroll(
         .status
         .as_ref()
         .and_then(|status| status.audiences.as_ref())
-        .map(|audiences| audiences.iter().any(|audience| audience == &config.node_enrollment_audience))
+        .map(|audiences| {
+            audiences
+                .iter()
+                .any(|audience| audience == &config.node_enrollment_audience)
+        })
         .unwrap_or(false);
     if !authenticated || !audiences {
         return Err(Status::Unauthorized);
@@ -384,9 +390,15 @@ pub async fn agent_enroll(
     let pod_namespace = claims
         .pointer("/kubernetes.io/namespace")
         .and_then(Value::as_str)
-        .or_else(|| claims.pointer("/kubernetes.io/pod/namespace").and_then(Value::as_str))
+        .or_else(|| {
+            claims
+                .pointer("/kubernetes.io/pod/namespace")
+                .and_then(Value::as_str)
+        })
         .ok_or(Status::Unauthorized)?;
-    let pod_uid = claims.pointer("/kubernetes.io/pod/uid").and_then(Value::as_str);
+    let pod_uid = claims
+        .pointer("/kubernetes.io/pod/uid")
+        .and_then(Value::as_str);
     let claimed_node = claims
         .pointer("/kubernetes.io/node/name")
         .and_then(Value::as_str)
@@ -403,21 +415,36 @@ pub async fn agent_enroll(
     }
 
     let pod_api: Api<Pod> = Api::namespaced(client.clone(), &config.node_agent_namespace);
-    let pod = pod_api.get(pod_name).await.map_err(|_| Status::Unauthorized)?;
-    if pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref()) != Some(request.node_name.as_str()) {
+    let pod = pod_api
+        .get(pod_name)
+        .await
+        .map_err(|_| Status::Unauthorized)?;
+    if pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref())
+        != Some(request.node_name.as_str())
+    {
         return Err(Status::Forbidden);
     }
     if pod.metadata.uid.as_deref().is_some() && pod.metadata.uid.as_deref() != pod_uid {
         return Err(Status::Forbidden);
     }
-    let is_daemonset_pod = pod.metadata.owner_references.as_ref().map(|owners| {
-        owners.iter().any(|owner| owner.kind == "DaemonSet" && owner.name == config.node_agent_daemonset)
-    }).unwrap_or(false);
+    let is_daemonset_pod = pod
+        .metadata
+        .owner_references
+        .as_ref()
+        .map(|owners| {
+            owners
+                .iter()
+                .any(|owner| owner.kind == "DaemonSet" && owner.name == config.node_agent_daemonset)
+        })
+        .unwrap_or(false);
     if !is_daemonset_pod {
         return Err(Status::Forbidden);
     }
     let node_api: Api<Node> = Api::all(client.clone());
-    node_api.get(&request.node_name).await.map_err(|_| Status::Forbidden)?;
+    node_api
+        .get(&request.node_name)
+        .await
+        .map_err(|_| Status::Forbidden)?;
 
     let binding_name = format!("pinglow-node-{}", node_resource_name(&request.node_name));
     let secret_api: Api<Secret> =
@@ -435,19 +462,38 @@ pub async fn agent_enroll(
 
     let checks_api: Api<Check> = Api::namespaced(client.clone(), &config.target_namespace);
     let mut allowed_checks = Vec::new();
-    let additional_allowed = config.node_monitoring_checks.iter().map(String::as_str).collect::<std::collections::HashSet<_>>();
-    for check in checks_api.list(&Default::default()).await.map_err(|_| Status::InternalServerError)? {
+    let additional_allowed = config
+        .node_monitoring_checks
+        .iter()
+        .map(String::as_str)
+        .collect::<std::collections::HashSet<_>>();
+    for check in checks_api
+        .list(&Default::default())
+        .await
+        .map_err(|_| Status::InternalServerError)?
+    {
         let run_on = check.spec.runOn.as_deref();
+        let is_node_check = check
+            .metadata
+            .labels
+            .as_ref()
+            .and_then(|labels| labels.get("pinglow.io/node-monitoring"))
+            .is_some_and(|value| value == "true");
         let name = check.metadata.name.unwrap_or_default();
         let targets_node = run_on == Some(format!("agent/{}", request.node_name).as_str());
         let targets_cluster = run_on == Some("agent/kube-cluster");
-        if (targets_node || targets_cluster) && (additional_allowed.contains(name.as_str()) || name.starts_with("pinglow-node-")) {
+        if (targets_node || targets_cluster)
+            && (additional_allowed.contains(name.as_str()) || is_node_check)
+        {
             allowed_checks.push(name);
         }
     }
     allowed_checks.sort();
     allowed_checks.dedup();
-    Ok(Json(AgentEnrollmentResponse { api_key, allowed_checks }))
+    Ok(Json(AgentEnrollmentResponse {
+        api_key,
+        allowed_checks,
+    }))
 }
 
 fn decode_unverified_sa_claims(token: &str) -> Option<Value> {
@@ -798,12 +844,10 @@ pub async fn login(
     cookies: &CookieJar<'_>,
 ) -> Result<Redirect, Status> {
     let oidc = state.oidc.as_ref().ok_or(Status::NotFound)?;
-    let discovery = discover(state.inner())
-        .await
-        .map_err(|error| {
-            warn!("OIDC discovery failed: {error}");
-            Status::ServiceUnavailable
-        })?;
+    let discovery = discover(state.inner()).await.map_err(|error| {
+        warn!("OIDC discovery failed: {error}");
+        Status::ServiceUnavailable
+    })?;
     let oauth_state = random_value();
     let nonce = random_value();
     let mut connection = state
@@ -845,12 +889,10 @@ pub async fn callback(
         .await
         .map_err(|_| Status::Unauthorized)?;
     let nonce = nonce.ok_or(Status::Unauthorized)?;
-    let discovery = discover(auth_state.inner())
-        .await
-        .map_err(|error| {
-            warn!("OIDC discovery failed: {error}");
-            Status::ServiceUnavailable
-        })?;
+    let discovery = discover(auth_state.inner()).await.map_err(|error| {
+        warn!("OIDC discovery failed: {error}");
+        Status::ServiceUnavailable
+    })?;
     let token: TokenResponse = auth_state
         .http_client
         .post(&discovery.token_endpoint)

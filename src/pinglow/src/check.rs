@@ -37,18 +37,42 @@ pub struct TelegramChannelSpec {
 #[kube(group = "pinglow.io", version = "v1alpha1", kind = "Check", namespaced)]
 #[allow(non_snake_case)]
 pub struct CheckSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub groupRef: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scriptRef: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub collector: Option<BuiltinCollector>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub runOn: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub interval: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub secretRefs: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub telegramChannelRefs: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub muteNotifications: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub muteNotificationsUntil: Option<DateTime<Utc>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub notificationFailureThreshold: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub notificationRecoveryThreshold: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub notificationFlappingThreshold: Option<u64>,
+
     pub passive: bool,
 }
 

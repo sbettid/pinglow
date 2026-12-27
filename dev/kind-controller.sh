@@ -346,7 +346,7 @@ kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" create secret ge
   --dry-run=client -o yaml | kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" apply -f -
 
 kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" create secret generic pinglow-oidc \
-  --from-literal=OIDC_ISSUER_URL="http://keycloak.pinglow.svc.cluster.local:8080/realms/pinglow" \
+  --from-literal=OIDC_ISSUER_URL="http://localhost:8081/realms/pinglow" \
   --from-literal=OIDC_CLIENT_ID=pinglow \
   --from-literal=OIDC_CLIENT_SECRET=pinglow-dev-secret \
   --from-literal=OIDC_REDIRECT_URL=http://localhost:5173/api/auth/callback \
@@ -400,20 +400,61 @@ helm template pinglow-dev "$ROOT_DIR/charts/pinglow" \
   --set-string nodeMonitoring.image.tag=dev \
   --set-string nodeMonitoring.image.pullPolicy=Never \
   --set-string nodeMonitoring.collectors[0].type=memory \
-  --set-string nodeMonitoring.collectors[0].warningPercent=80 \
-  --set-string nodeMonitoring.collectors[0].criticalPercent=90 |
+  --set nodeMonitoring.collectors[0].warningPercent=80 \
+  --set nodeMonitoring.collectors[0].criticalPercent=90 \
+  --set-string 'nodeMonitoring.collectors[1].type=disk' \
+  --set-string 'nodeMonitoring.collectors[1].paths[0]=/' \
+  --set 'nodeMonitoring.collectors[1].warningPercent=80' \
+  --set 'nodeMonitoring.collectors[1].criticalPercent=90' \
+  --set-string 'nodeMonitoring.collectors[2].type=load' \
+  --set 'nodeMonitoring.collectors[2].warningLoad=4' \
+  --set 'nodeMonitoring.collectors[2].criticalLoad=8' |
   kubectl --context "kind-$CLUSTER_NAME" apply -f -
+
+# TODO: this can be improved as soon as we move also the frontend deployment inside the cluster for dev
+# Lets the controller reach Keycloak at the same URL as the browser (dev only).
+kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" \
+  patch deployment pinglow-dev --type=strategic -p '{"spec":{"template":{"spec":{"containers":[{
+    "name":"keycloak-proxy",
+    "image":"alpine/socat:1.8.0.3",
+    "args":["TCP4-LISTEN:8081,bind=127.0.0.1,fork,reuseaddr","TCP4:keycloak:8080"]
+  }]}}}}'
 
 kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" rollout status deployment/pinglow-dev --timeout=5m
 kubectl --context "kind-$CLUSTER_NAME" --namespace pinglow-dev-runner rollout status deployment/pinglow-dev-runner --timeout=5m
 
 start_port_forward pinglow-dev 8000 80
+
+# Agent running on laptop to simulate a monitored host
+cargo build -p pinglow-executor --bin pinglow-check-launcher
+kubectl --context "kind-$CLUSTER_NAME" -n "$NAMESPACE" wait --for=create \
+  secret/pinglow-agent-dev-host-api-key --timeout=120s
+kubectl --context "kind-$CLUSTER_NAME" -n "$NAMESPACE" get secret pinglow-agent-dev-host-api-key \
+  -o jsonpath='{.data.API_KEY}' | base64 --decode >"$AGENT_KEY_FILE"
+
+cat >"$AGENT_CONFIG_FILE" <<EOF
+agentId: dev-host
+controllerUrl: http://127.0.0.1:8000
+apiKeyFile: "$AGENT_KEY_FILE"
+allowedChecks:
+  - pinglow-dev-agent-heartbeat
+  - pinglow-dev-host-ping
+  - pinglow-dev-host-http
+  - pinglow-dev-host-disk
+  - pinglow-dev-host-memory
+  - pinglow-dev-host-load
+checksBasePath: "${TMPDIR:-/tmp}/pinglow-dev-agent-checks"
+dropPrivileges: false
+EOF
+cargo run -p pinglow-agent -- "$AGENT_CONFIG_FILE" &
+AGENT_PID=$!
+
 echo "Pinglow controller is exposed at http://127.0.0.1:8000."
 echo "Start the frontend manually outside Kind, for example:"
 echo "  cd $ROOT_DIR/../pinglow-frontend/client && SERVER_URL=http://127.0.0.1:8000 npm run dev"
 
 set +e
-wait -n "${PORT_FORWARD_PIDS[@]}"
+wait -n "${PORT_FORWARD_PIDS[@]}" "$AGENT_PID"
 status=$?
 set -e
 exit "$status"
