@@ -39,7 +39,11 @@ spec:
       serviceAccountName: {{ .Values.nodeMonitoring.agentServiceAccount }}
       hostPID: false
       hostNetwork: false
+      # The agent only uses the projected enrollment token.
+      automountServiceAccountToken: false
       securityContext:
+        seccompProfile:
+          type: RuntimeDefault
         sysctls:
           - name: net.ipv4.ping_group_range
             value: "10000 10001"
@@ -54,6 +58,8 @@ spec:
           securityContext:
             runAsUser: 0
             runAsGroup: 10000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
               add: ["SETUID", "SETGID", "KILL"]
