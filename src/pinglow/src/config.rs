@@ -57,8 +57,10 @@ pub fn get_config_from_env() -> PinglowConfig {
             .map(|value| value == "true")
             .unwrap_or(false),
         node_monitoring_checks: env::var("NODE_MONITORING_CHECKS")
-            .ok()
-            .and_then(|value| serde_json::from_str(&value).ok())
+            .map(|value| {
+                serde_json::from_str(&value)
+                    .expect("NODE_MONITORING_CHECKS must be a JSON array of strings")
+            })
             .unwrap_or_default(),
         db: env::var("DB").unwrap_or("pinglow".to_string()),
         db_host: env::var("DB_HOST").unwrap_or("localhost".to_string()),

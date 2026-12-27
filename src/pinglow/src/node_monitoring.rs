@@ -67,10 +67,12 @@ pub async fn run(config: PinglowConfig) -> Result<(), Box<dyn std::error::Error 
         supported
     });
 
-    let interval = std::env::var("NODE_MONITORING_INTERVAL")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(60);
+    let interval: u64 = match std::env::var("NODE_MONITORING_INTERVAL") {
+        Ok(value) => value
+            .parse()
+            .map_err(|error| format!("invalid NODE_MONITORING_INTERVAL '{value}': {error}"))?,
+        Err(_) => 60,
+    };
 
     loop {
         if let Err(error) = reconcile_once(&client, &config, &collectors, interval).await {
