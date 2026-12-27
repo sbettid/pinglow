@@ -81,8 +81,9 @@ async fn main() -> Result<()> {
         config.controller_url = std::env::var("PINGLOW_CONTROLLER_URL").unwrap_or_default();
     }
     if config.agent_id.is_empty() {
-        config.agent_id =
-            std::env::var("PINGLOW_NODE_NAME").unwrap_or_else(|_| "node-agent".to_string());
+        config.agent_id = std::env::var("PINGLOW_NODE_NAME")
+            .map(|name| name.replace('.', "-"))
+            .unwrap_or_else(|_| "node-agent".to_string());
     }
 
     validate_config(&config)?;
