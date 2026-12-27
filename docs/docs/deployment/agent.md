@@ -226,3 +226,12 @@ The container also needs:
 
 The API-key Secret is mounted into the agent container only; Kubernetes RBAC
 should not grant the agent pod read access to unrelated Secrets.
+
+## Exposure of the enrollment endpoint
+
+`POST /agent/enroll` is only meant for node agents running in the cluster. It takes
+a ServiceAccount token instead of an API key, and each call makes the controller
+query the Kubernetes API. If you publish the controller through an ingress or
+gateway, block this path there (`/agent/enroll`, including any prefix your proxy
+adds) and keep `nodeMonitoring.controllerUrl` pointing at an internal address.
+The chart does not create an ingress, so it cannot enforce this for you.
