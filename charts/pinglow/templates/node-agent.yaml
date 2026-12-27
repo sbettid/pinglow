@@ -1,4 +1,11 @@
 {{- if .Values.nodeMonitoring.enabled }}
+{{- $diskPaths := .Values.nodeMonitoring.extraDiskPaths | default list }}
+{{- range .Values.nodeMonitoring.collectors }}
+{{- if eq .type "disk" }}
+{{- $diskPaths = concat $diskPaths .paths }}
+{{- end }}
+{{- end }}
+{{- $diskPaths = uniq $diskPaths }}
 {{- $agentNamespace := default .Release.Namespace .Values.nodeMonitoring.agentNamespace }}
 apiVersion: v1
 kind: ServiceAccount
@@ -70,10 +77,12 @@ spec:
                   fieldPath: spec.nodeName
             - name: PINGLOW_CONTROLLER_URL
               value: {{ required "nodeMonitoring.controllerUrl must be an HTTPS controller URL for node agents" .Values.nodeMonitoring.controllerUrl | quote }}
+            {{- if $diskPaths }}
             - name: PINGLOW_HOST_PROC_ROOT
               value: /host/proc
             - name: PINGLOW_HOST_ROOT
               value: /host/root
+            {{- end }}
             {{- if .Values.nodeMonitoring.allowInsecureHttp }}
             - name: PINGLOW_ALLOW_INSECURE_HTTP
               value: "true"
@@ -87,12 +96,16 @@ spec:
               readOnly: true
             - name: checks
               mountPath: /var/lib/pinglow-agent/checks
+            {{- if $diskPaths }}
             - name: host-proc
               mountPath: /host/proc
               readOnly: true
-            - name: host-root
-              mountPath: /host/root
+            {{- end }}
+            {{- range $index, $path := $diskPaths }}
+            - name: host-disk-{{ $index }}
+              mountPath: {{ printf "/host/root%s" (trimSuffix "/" $path) | quote }}
               readOnly: true
+            {{- end }}
           resources:
             {{- toYaml .Values.nodeMonitoring.resources | nindent 12 }}
       volumes:
@@ -110,14 +123,18 @@ spec:
                   audience: {{ .Values.nodeMonitoring.enrollmentAudience | quote }}
         - name: checks
           emptyDir: {}
+        {{- if $diskPaths }}
         - name: host-proc
           hostPath:
             path: /proc
             type: Directory
-        - name: host-root
+        {{- end }}
+        {{- range $index, $path := $diskPaths }}
+        - name: host-disk-{{ $index }}
           hostPath:
-            path: /
+            path: {{ $path | quote }}
             type: Directory
+        {{- end }}
       {{- with .Values.nodeMonitoring.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

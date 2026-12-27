@@ -107,6 +107,9 @@ nodeMonitoring:
   # Let node agents claim agent/kube-cluster jobs. Every node can then receive
   # those Checks, including their secrets.
   clusterChecks: false
+  # Node directories to mount for disk Checks you create yourself. The paths of
+  # disk collectors above are mounted automatically.
+  extraDiskPaths: []
   # Exact names of additional Check resources created separately by the user.
   checks: []
   # Checks are created for every node, so by default agents run on every node,
