@@ -291,7 +291,7 @@ fn validate_config(config: &AgentConfig) -> Result<()> {
     {
         bail!("controllerUrl must use HTTPS except for localhost development");
     }
-    if !config.drop_privileges && !is_loopback && config.kube_token_file.is_none() {
+    if !config.drop_privileges && !is_loopback {
         bail!("dropPrivileges may only be disabled for a localhost development controller");
     }
     Ok(())

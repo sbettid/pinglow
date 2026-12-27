@@ -18,7 +18,7 @@ data:
     kubeTokenFile: /var/run/secrets/pinglow/tokens/agent
     checksBasePath: /var/lib/pinglow-agent/checks
     executionTimeoutSeconds: 120
-    dropPrivileges: false
+    dropPrivileges: true
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -49,6 +49,14 @@ spec:
           imagePullPolicy: {{ .Values.nodeMonitoring.image.pullPolicy }}
           command: ["/usr/local/bin/pinglow-agent"]
           args: ["/etc/pinglow-agent/agent.yaml"]
+          # Root is needed to switch each Check to the pinglow-check user.
+          # KILL lets the agent stop a timed-out Check running as that user.
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 10000
+            capabilities:
+              drop: ["ALL"]
+              add: ["SETUID", "SETGID", "KILL"]
           env:
             - name: PINGLOW_NODE_NAME
               valueFrom:
@@ -87,6 +95,8 @@ spec:
             name: {{ .Values.nodeMonitoring.agentDaemonSet }}
         - name: enrollment-token
           projected:
+            # Readable by the agent only, never by Checks.
+            defaultMode: 0400
             sources:
               - serviceAccountToken:
                   path: agent

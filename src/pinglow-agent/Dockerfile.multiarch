@@ -10,7 +10,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 RUN addgroup --system --gid 10000 pinglow-agent && \
-    adduser --system --uid 10000 --ingroup pinglow-agent --home /home/pinglow-agent pinglow-agent
+    adduser --system --uid 10000 --ingroup pinglow-agent --home /home/pinglow-agent pinglow-agent && \
+    addgroup --system --gid 10001 pinglow-check && \
+    adduser --system --uid 10001 --ingroup pinglow-check --home /nonexistent \
+      --no-create-home --disabled-password --disabled-login pinglow-check
 
 COPY --from=bin_amd64 ${BINARY_NAME} /usr/local/bin/pinglow-agent
 COPY --from=bin_arm64 ${BINARY_NAME} /usr/local/bin/pinglow-agent
