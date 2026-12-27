@@ -343,9 +343,13 @@ pub struct PinglowUserBindingSpec {
 )]
 pub struct ApiKeyBindingSpec {
     pub role: UserRole,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub check_groups: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_targets: Option<Vec<String>>,
 }
 

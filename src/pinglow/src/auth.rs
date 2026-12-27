@@ -800,7 +800,10 @@ pub async fn login(
     let oidc = state.oidc.as_ref().ok_or(Status::NotFound)?;
     let discovery = discover(state.inner())
         .await
-        .map_err(|_| Status::ServiceUnavailable)?;
+        .map_err(|error| {
+            warn!("OIDC discovery failed: {error}");
+            Status::ServiceUnavailable
+        })?;
     let oauth_state = random_value();
     let nonce = random_value();
     let mut connection = state
@@ -844,7 +847,10 @@ pub async fn callback(
     let nonce = nonce.ok_or(Status::Unauthorized)?;
     let discovery = discover(auth_state.inner())
         .await
-        .map_err(|_| Status::ServiceUnavailable)?;
+        .map_err(|error| {
+            warn!("OIDC discovery failed: {error}");
+            Status::ServiceUnavailable
+        })?;
     let token: TokenResponse = auth_state
         .http_client
         .post(&discovery.token_endpoint)

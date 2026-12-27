@@ -43,6 +43,7 @@ spec:
         - name: agent
           image: "{{ .Values.nodeMonitoring.image.repository }}:{{ default .Chart.AppVersion .Values.nodeMonitoring.image.tag }}"
           imagePullPolicy: {{ .Values.nodeMonitoring.image.pullPolicy }}
+          command: ["/usr/local/bin/pinglow-agent"]
           args: ["/etc/pinglow-agent/agent.yaml"]
           env:
             - name: PINGLOW_NODE_NAME

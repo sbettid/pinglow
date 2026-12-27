@@ -11,6 +11,7 @@ redis:
 pinglow:
   image:
     repository: ghcr.io/sbettid/pinglow
+    # Empty uses the chart appVersion as tag.
     tag: ""
     pullPolicy: IfNotPresent
   db:
@@ -33,6 +34,7 @@ pinglow:
 runner:
   image:
     repository: ghcr.io/sbettid/pinglow-runner
+    # Empty uses the chart appVersion as tag.
     tag: ""
     pullPolicy: IfNotPresent
   # Empty uses <release-name>-runner. Must differ from the release namespace.
@@ -77,6 +79,7 @@ nodeMonitoring:
   allowInsecureHttp: false
   image:
     repository: ghcr.io/sbettid/pinglow-agent
+    # Empty uses the chart appVersion as tag.
     tag: ""
     pullPolicy: IfNotPresent
   controllerUrl: ""

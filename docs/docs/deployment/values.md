@@ -42,6 +42,39 @@ The runner container starts as UID `0` with only `SETUID` and `SETGID` added and
 | --- | --- | --- |
 | `agentGateway.service.enabled` | `true` | Creates an internal `ClusterIP` Service for the controller's agent endpoints. The chart does not create an Ingress or LoadBalancer. |
 
+## Node monitoring (`nodeMonitoring`)
+
+Node monitoring deploys a `pinglow-agent` container as a DaemonSet and is
+disabled by default. The chart can enroll nodes through projected Kubernetes
+ServiceAccount tokens or node pods can use pre-generated API credentials.
+
+| Value | Default | Description |
+| --- | --- | --- |
+| `nodeMonitoring.enabled` | `false` | Enables node-agent resources, node reconciliation, and the credentials namespace. |
+| `nodeMonitoring.credentialsNamespace` | `pinglow-node-credentials` | Namespace for per-node `ApiKeyBinding` and API-key Secret resources. |
+| `nodeMonitoring.agentNamespace` | release namespace | Namespace containing the node-agent DaemonSet. |
+| `nodeMonitoring.controllerUrl` | `""` | Controller URL reachable from node pods. Production deployments should use HTTPS. |
+| `nodeMonitoring.allowInsecureHttp` | `false` | Development-only exception for HTTP controller access. |
+| `nodeMonitoring.collectors` | `[]` | Built-in collector definitions; the chart reconciles one collector Check per enabled collector and node. |
+| `nodeMonitoring.checks` | `[]` | Exact names of additional user-created Checks to allow on nodes/shared cluster targets; the chart does not create these Checks. |
+| `nodeMonitoring.image.repository` | `ghcr.io/sbettid/pinglow-agent` | Node-agent container repository. |
+| `nodeMonitoring.image.tag` | chart `appVersion` | Node-agent image tag. |
+| `nodeMonitoring.image.pullPolicy` | `IfNotPresent` | Node-agent image pull policy. |
+
+The chart's Kubernetes-enrollment mode uses the DaemonSet pod's projected
+ServiceAccount token, `TokenReview`, Pod/DaemonSet ownership and node identity
+checks. Agents do not mount the generated node API-key Secret directly in this
+mode.
+
+For a conventional container deployment with pre-generated credentials, create
+the `ApiKeyBinding`, mount its API-key Secret read-only, and configure
+`apiKeyFile` in the agent YAML. This can also be used outside Kubernetes. The
+agent container should mount host `/proc` and the host root read-only when
+memory/load/disk collectors need host data. The Linux systemd setuid/ACL
+sandbox is not automatically equivalent to a container sandbox; script
+execution in containers requires a separately designed and tested privilege/
+filesystem/network policy.
+
 ## Autoscaling (`keda`)
 
 | Value | Default | Description |

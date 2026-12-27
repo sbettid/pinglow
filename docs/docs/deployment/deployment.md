@@ -6,6 +6,37 @@ sidebar_position: 3
 
 This page describes a regular installation of Pinglow with the Helm chart. If you just want to try it out, the [quick start](/docs/deployment/quick-start) is faster.
 
+## Optional node monitoring
+
+Set `nodeMonitoring.enabled=true` to deploy the node-agent DaemonSet and enable
+per-node built-in collector reconciliation. The chart needs an internal or
+externally reachable controller URL in `nodeMonitoring.controllerUrl`.
+
+```yaml
+nodeMonitoring:
+  enabled: true
+  controllerUrl: https://pinglow.example.net
+  collectors:
+    - type: memory
+      warningPercent: 80
+      criticalPercent: 90
+    - type: disk
+      paths: [/]
+      warningPercent: 80
+      criticalPercent: 90
+  checks: []
+```
+
+`collectors` are chart-created per-node built-in Checks. `checks` is an exact
+allowlist of additional Check names; the chart does not create those resources.
+User-created node-targeting Checks are not rewritten or prevented.
+
+The default chart node-agent flow uses Kubernetes projected ServiceAccount
+tokens and controller-side identity validation. For an agent container using
+pre-generated credentials instead, create an `ApiKeyBinding` and mount its
+API-key Secret read-only as `apiKeyFile`; see [Pinglow agent](/docs/deployment/agent).
+Host procfs/rootfs mounts are needed for host memory/load/disk collectors.
+
 ## 1. Prepare the namespace
 
 Pinglow watches the custom resources (`Check`, `Script`, ...) of the namespace it is installed in, so create a dedicated one and keep all your Pinglow resources there:

@@ -29,11 +29,32 @@ spec:
 
 The `agentId` in the agent YAML is only a local logging label, not a queue target or limit. For example, the agent can keep `agentId: nas` while consuming both `agent/nas` and `agent/linux-hosts`; `runOn` and the API-key binding determine the target.
 
-## Install on Linux
+## Installation
 
-Before installing, create the agent's `ApiKeyBinding` and make sure the host can reach the controller over HTTPS. Have the binding's API key available to enter during installation. You will need `curl`, `tar`, `sha256sum`, `sudo`, and `systemd`. Install your distribution's `acl` package if `setfacl` is not already available.
+The agent can be installed as a Linux systemd service or run as a container.
+The Linux method is the most complete supported installation today, including
+the Check privilege-drop and workspace sandbox. The container method needs
+additional review and configuration for Check isolation.
 
-### 1. Download and verify the release
+### Common setup
+
+Create the agent's `ApiKeyBinding` and make sure the host/container can reach
+the controller over HTTPS. The API-key Secret is shared by both installation
+methods:
+
+- Linux installer: enter or configure the key for `/etc/pinglow-agent/api-key`.
+- Container: mount the `API_KEY` Secret key read-only and set `apiKeyFile`.
+
+Configure the exact allowed Check names for the agent and make sure each Check
+uses `runOn: agent/<target>`, where `<target>` is listed in the binding.
+
+### Method 1: Linux binary and systemd service
+
+Before installing, have the binding's API key available. You will need
+`curl`, `tar`, `sha256sum`, `sudo`, and `systemd`. Install your distribution's
+`acl` package if `setfacl` is not already available.
+
+#### 1. Download and verify the release
 
 Set `VERSION` to the release tag you want to install. The commands below detect `amd64` or `arm64`, download the matching archive and checksum file, verify the archive, and extract it:
 
@@ -58,7 +79,7 @@ tar -xzf "$ARCHIVE"
 
 The archive contains the agent binary, Check sandbox launcher, example configuration, interactive installer, systemd unit, and a copy of these installation instructions.
 
-### 2. Install with the bundled script
+#### 2. Install with the bundled script
 
 From the extracted archive directory, run:
 
@@ -76,11 +97,11 @@ Check the installed agent version with:
 /usr/local/bin/pinglow-agent -v
 ```
 
-### 3. Manual installation
+#### 3. Manual installation
 
 If you prefer not to use the installer, or need to adapt the process for your distribution, follow these steps from the extracted archive directory.
 
-#### Create accounts and install files
+##### Create accounts and install files
 
 Create the service and Check accounts, then install the binaries, example configuration, and systemd unit:
 
@@ -100,7 +121,7 @@ install -o root -g root -m 0644 pinglow-agent.service \
 EOF
 ```
 
-#### Configure the API key and agent
+##### Configure the API key and agent
 
 Enter the API key without echoing it, write it to `/etc/pinglow-agent/api-key` with owner `root:root` and mode `0600`, then grant read access only to the agent service account with an ACL:
 
@@ -128,7 +149,7 @@ checksBasePath: /var/lib/pinglow-agent/checks
 executionTimeoutSeconds: 120
 ```
 
-#### Start and check the service
+##### Start and check the service
 
 Use the systemd unit from the release archive, review it for your distribution, then enable it:
 
@@ -138,9 +159,9 @@ sudo -A systemctl enable --now pinglow-agent
 sudo -A journalctl -u pinglow-agent -f
 ```
 
-### 4. Runtime and security requirements (both methods)
+#### 4. Linux runtime and security requirements
 
-For either installation method, use the HTTPS controller URL reachable from this host, and allow only the exact Check names approved for it. Each Check must also use `runOn: agent/<target>`, where `<target>` is listed in this agent's `ApiKeyBinding`.
+For the Linux installation, use the HTTPS controller URL reachable from this host, and allow only the exact Check names approved for it. Each Check must also use `runOn: agent/<target>`, where `<target>` is listed in this agent's `ApiKeyBinding`.
 
 Keep `dropPrivileges` enabled (the default) in service deployments. Each script Check runs as the dedicated `pinglow-check` account, distinct from `pinglow-agent`; all supplementary groups and capabilities are cleared. The service unit needs only `CAP_SETUID` and `CAP_SETGID` to switch to that account. The same account is reused for every Check.
 
@@ -151,3 +172,57 @@ The agent's API key is read only by the agent process. Script subprocesses recei
 The <a href={useBaseUrl('/downloads/pinglow-agent.service')} download>systemd unit is available to download</a>. It is also included in each agent release archive. The service runs as `pinglow-agent`, not root. Its unit grants only `CAP_SETUID` and `CAP_SETGID`; each script subprocess uses `pinglow-check` with no capabilities, supplementary groups, or inherited non-standard file descriptors. Workspaces use POSIX ACLs; built-in collectors run in the agent process. Grant additional host data access narrowly with ACLs; do not run the agent as root to make a check pass.
 
 The allowlist is an explicit host-owner approval boundary, not a sandbox. An allowlisted script can execute code as its Check's unprivileged UID and may receive that Check's referenced secrets. Review changes to allowed Checks and rotate the API key by updating the binding and the host's key file.
+
+### Method 2: Container with pre-generated credentials
+
+The container is an alternative installation method, not an exact equivalent
+of the Linux systemd service. It needs additional review for filesystem,
+network, and privilege isolation.
+
+Create the binding using the common setup above. For example:
+
+```yaml
+apiVersion: pinglow.io/v1alpha1
+kind: ApiKeyBinding
+metadata:
+  name: node-agent
+spec:
+  role: operator
+  agent_targets:
+    - node-target
+```
+
+Mount the binding's API-key Secret read-only and configure the agent:
+
+```yaml
+agentId: node-agent
+controllerUrl: https://pinglow.example.net
+apiKeyFile: /var/run/secrets/pinglow-agent/API_KEY
+allowedChecks:
+  - node-memory
+  - node-disk
+checksBasePath: /var/lib/pinglow-agent/checks
+executionTimeoutSeconds: 120
+dropPrivileges: false
+```
+
+The usual Secret key is `API_KEY`. Mount it as a file rather than passing it as
+a command-line argument or environment variable.
+
+`dropPrivileges: false` is suitable only for controlled development or a
+runtime whose Check isolation is separately designed and tested. It is not
+equivalent to the Linux systemd setuid/ACL sandbox. In particular, do not
+enable scripts in a container that lacks a reviewed privilege-drop/sandbox
+design.
+
+The container also needs:
+
+- HTTPS access to the controller (or an explicitly isolated development-only
+  HTTP exception);
+- the exact `runOn: agent/<target>` target authorized by the binding;
+- exact `allowedChecks` entries;
+- read-only host proc/fs mounts for host collectors; and
+- `pinglow-check-launcher` if script execution is enabled.
+
+The API-key Secret is mounted into the agent container only; Kubernetes RBAC
+should not grant the agent pod read access to unrelated Secrets.

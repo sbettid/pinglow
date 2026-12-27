@@ -22,12 +22,16 @@ if [[ ! "$USER_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; th
   exit 2
 fi
 
-for command in kind kubectl helm cargo base64 docker python3; do
+for command in kind kubectl helm cargo rustup base64 docker python3; do
   if ! command -v "$command" >/dev/null 2>&1; then
     echo "Required command not found: $command" >&2
     exit 2
   fi
 done
+if ! command -v cross >/dev/null 2>&1; then
+  echo "Installing cross for local musl builds."
+  cargo install cross --locked
+fi
 
 KUBECONFIG_FILE="$(mktemp)"
 RUNNER_PID=""
@@ -309,19 +313,21 @@ start_port_forward pinglow-dev-dependencies-timescaledb 5432 5432
 start_port_forward keycloak 8081 8080
 
 echo "Building local Pinglow images."
-cargo build -p pinglow
-cargo build -p pinglow-runner
-cargo build -p pinglow-agent
-cargo build -p pinglow-executor --bin pinglow-check-launcher
+rustup target add x86_64-unknown-linux-musl
+cross build --release --target x86_64-unknown-linux-musl -p pinglow
+cross build --release --target x86_64-unknown-linux-musl -p pinglow-runner
+cross build --release --target x86_64-unknown-linux-musl -p pinglow-agent
+cross build --release --target x86_64-unknown-linux-musl -p pinglow-executor --bin pinglow-check-launcher
 
 build_dev_image() {
   local name="$1"
   local dockerfile="$2"
+  local musl_dir="$ROOT_DIR/target/x86_64-unknown-linux-musl/release"
   docker buildx build \
     --platform linux/amd64 \
     --load \
-    --build-context bin_amd64="$ROOT_DIR/target/debug" \
-    --build-context bin_arm64="$ROOT_DIR/target/debug" \
+    --build-context bin_amd64="$musl_dir" \
+    --build-context bin_arm64="$musl_dir" \
     --build-arg BINARY_NAME="$name" \
     -t "$name:dev" \
     -f "$dockerfile" \
@@ -340,7 +346,7 @@ kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" create secret ge
   --dry-run=client -o yaml | kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" apply -f -
 
 kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" create secret generic pinglow-oidc \
-  --from-literal=OIDC_ISSUER_URL="http://${KIND_DOCKER_GATEWAY}:8081/realms/pinglow" \
+  --from-literal=OIDC_ISSUER_URL="http://keycloak.pinglow.svc.cluster.local:8080/realms/pinglow" \
   --from-literal=OIDC_CLIENT_ID=pinglow \
   --from-literal=OIDC_CLIENT_SECRET=pinglow-dev-secret \
   --from-literal=OIDC_REDIRECT_URL=http://localhost:5173/api/auth/callback \
@@ -388,7 +394,7 @@ helm template pinglow-dev "$ROOT_DIR/charts/pinglow" \
   --set nodeMonitoring.enabled=true \
   --set nodeMonitoring.credentialsNamespace=pinglow-node-credentials \
   --set nodeMonitoring.agentNamespace="$NAMESPACE" \
-  --set-string nodeMonitoring.controllerUrl="http://${KIND_DOCKER_GATEWAY}:8000" \
+  --set-string nodeMonitoring.controllerUrl="http://pinglow-dev.pinglow.svc.cluster.local:80" \
   --set nodeMonitoring.allowInsecureHttp=true \
   --set-string nodeMonitoring.image.repository=localhost/pinglow-agent \
   --set-string nodeMonitoring.image.tag=dev \

@@ -25,4 +25,5 @@ RUN chown pinglow-agent:pinglow-agent /usr/local/bin/pinglow-agent && \
 USER pinglow-agent
 WORKDIR /home/pinglow-agent
 
-CMD ["/usr/local/bin/pinglow-agent", "/etc/pinglow-agent/agent.yaml"]
+ENTRYPOINT ["/usr/local/bin/pinglow-agent"]
+CMD ["/etc/pinglow-agent/agent.yaml"]
