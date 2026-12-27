@@ -111,7 +111,15 @@ async fn reconcile_once(
                 secret_name: Some(format!("{binding_name}-api-key")),
                 check_groups: None,
                 agent_target: None,
-                agent_targets: Some(vec![node_name.clone(), "kube-cluster".to_string()]),
+                agent_targets: Some(
+                    std::iter::once(node_name.clone())
+                        .chain(
+                            config
+                                .node_cluster_checks
+                                .then(|| "kube-cluster".to_string()),
+                        )
+                        .collect(),
+                ),
             },
         );
         let mut binding = binding;

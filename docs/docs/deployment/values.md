@@ -56,6 +56,7 @@ ServiceAccount tokens or node pods can use pre-generated API credentials.
 | `nodeMonitoring.controllerUrl` | `""` | Controller URL reachable from node pods. Production deployments should use HTTPS. |
 | `nodeMonitoring.allowInsecureHttp` | `false` | Development-only exception for HTTP controller access. |
 | `nodeMonitoring.collectors` | `[]` | Built-in collector definitions; Supported types: load, memory and disk. the chart reconciles one collector Check per enabled collector and node, with checks being named <node-name>-<collector> and being grouped by node. |
+| `nodeMonitoring.clusterChecks` | `false` | Lets every node agent claim `agent/kube-cluster` jobs, including their secrets. |
 | `nodeMonitoring.checks` | `[]` | Exact names of additional user-created Checks to allow on nodes/shared cluster targets; the chart does not create these Checks. |
 | `nodeMonitoring.image.repository` | `ghcr.io/sbettid/pinglow-agent` | Node-agent container repository. |
 | `nodeMonitoring.image.tag` | chart `appVersion` | Node-agent image tag. |

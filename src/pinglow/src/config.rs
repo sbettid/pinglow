@@ -10,6 +10,7 @@ pub struct PinglowConfig {
     pub node_agent_daemonset: String,
     pub node_enrollment_audience: String,
     pub node_monitoring_checks: Vec<String>,
+    pub node_cluster_checks: bool,
     pub db: String,
     pub db_host: String,
     pub db_user: String,
@@ -52,6 +53,9 @@ pub fn get_config_from_env() -> PinglowConfig {
             .unwrap_or("pinglow-node-agent".to_string()),
         node_enrollment_audience: env::var("NODE_ENROLLMENT_AUDIENCE")
             .unwrap_or("pinglow-node-agent".to_string()),
+        node_cluster_checks: env::var("NODE_CLUSTER_CHECKS_ENABLED")
+            .map(|value| value == "true")
+            .unwrap_or(false),
         node_monitoring_checks: env::var("NODE_MONITORING_CHECKS")
             .ok()
             .and_then(|value| serde_json::from_str(&value).ok())

@@ -104,6 +104,9 @@ nodeMonitoring:
   #     warningLoad: 4                  # absolute load average, not a percentage
   #     criticalLoad: 8                 # tune to the node's CPU count
   collectors: []
+  # Let node agents claim agent/kube-cluster jobs. Every node can then receive
+  # those Checks, including their secrets.
+  clusterChecks: false
   # Exact names of additional Check resources created separately by the user.
   checks: []
   tolerations: []
