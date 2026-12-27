@@ -109,7 +109,10 @@ nodeMonitoring:
   clusterChecks: false
   # Exact names of additional Check resources created separately by the user.
   checks: []
-  tolerations: []
+  # Checks are created for every node, so by default agents run on every node,
+  # tainted ones included.
+  tolerations:
+    - operator: Exists
   nodeSelector: {}
   resources:
     requests:
