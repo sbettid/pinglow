@@ -93,60 +93,6 @@ else
   create_cluster
 fi
 
-KIND_DOCKER_GATEWAY="$(
-  docker network inspect kind 2>/dev/null |
-    python3 -c '
-import json
-import sys
-
-data = json.load(sys.stdin)
-networks = data if isinstance(data, list) else [data]
-network = networks[0] if networks else {}
-
-ipam = network.get("IPAM") or network.get("Ipam") or {}
-configs = ipam.get("Config") or ipam.get("config") or []
-if isinstance(configs, dict):
-    configs = [configs]
-ipam_gateways = []
-for config in configs:
-    gateway = config.get("Gateway") or config.get("gateway")
-    if gateway:
-        ipam_gateways.append(gateway)
-ipv4_gateways = [gateway for gateway in ipam_gateways if ":" not in gateway]
-if ipv4_gateways:
-    print(ipv4_gateways[0])
-    raise SystemExit
-if ipam_gateways:
-    print(ipam_gateways[0])
-    raise SystemExit
-
-for key in ("subnets", "Subnets"):
-    subnets = network.get(key) or []
-    if isinstance(subnets, dict):
-        subnets = [subnets]
-    subnet_gateways = []
-    for subnet in subnets:
-        gateway = subnet.get("gateway") or subnet.get("Gateway")
-        if gateway:
-            subnet_gateways.append(gateway)
-    ipv4_gateways = [gateway for gateway in subnet_gateways if ":" not in gateway]
-    if ipv4_gateways:
-        print(ipv4_gateways[0])
-        raise SystemExit
-    if subnet_gateways:
-        print(subnet_gateways[0])
-        raise SystemExit
-
-gateway = network.get("gateway") or network.get("Gateway")
-if gateway:
-    print(gateway)
-'
-)"
-if [[ -z "$KIND_DOCKER_GATEWAY" ]]; then
-  echo "Could not determine the Kind Docker network gateway." >&2
-  exit 1
-fi
-
 kubectl --context "kind-$CLUSTER_NAME" apply -f "$ROOT_DIR/charts/pinglow/crds/"
 kubectl --context "kind-$CLUSTER_NAME" wait \
   --for=condition=Established \
@@ -289,7 +235,7 @@ start_port_forward() {
   local pid
 
   kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" \
-    port-forward --address 0.0.0.0 "service/$service" "$local_port:$remote_port" &
+    port-forward "service/$service" "$local_port:$remote_port" &
   pid=$!
   PORT_FORWARD_PIDS+=("$pid")
 
