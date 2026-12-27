@@ -794,9 +794,17 @@ struct Mount {
     filesystem_type: String,
 }
 
+/// With a host proc mounted, `self` is still this container, so read the mount
+/// table of the host's PID 1 instead.
+fn mountinfo_path(host_proc_root: Option<&str>) -> String {
+    match host_proc_root {
+        Some(root) => format!("{}/1/mountinfo", root.trim_end_matches('/')),
+        None => "/proc/self/mountinfo".to_string(),
+    }
+}
+
 fn read_mounts() -> Result<Vec<Mount>> {
-    let proc_root = std::env::var("PINGLOW_HOST_PROC_ROOT").unwrap_or_else(|_| "/proc".to_string());
-    let mountinfo = format!("{}/self/mountinfo", proc_root.trim_end_matches('/'));
+    let mountinfo = mountinfo_path(std::env::var("PINGLOW_HOST_PROC_ROOT").ok().as_deref());
     let contents = fs::read_to_string(&mountinfo)
         .with_context(|| format!("reading mount table {mountinfo}"))?;
     contents
@@ -1021,6 +1029,15 @@ mod tests {
     #[test]
     fn mount_fields_decode_linux_escapes() {
         assert_eq!(decode_mount_field("/mnt/my\\040disk"), "/mnt/my disk");
+    }
+
+    #[test]
+    fn host_mount_table_is_read_from_host_pid_one() {
+        assert_eq!(mountinfo_path(None), "/proc/self/mountinfo");
+        assert_eq!(
+            mountinfo_path(Some("/host/proc/")),
+            "/host/proc/1/mountinfo"
+        );
     }
 
     #[test]
