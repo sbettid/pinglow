@@ -88,46 +88,124 @@ async fn reconcile_once(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let nodes: Api<Node> = Api::all(client.clone());
     let node_list = nodes.list(&ListParams::default()).await?;
+
+    let mut failed = 0;
+    for node in &node_list.items {
+        if let Err(error) = reconcile_node(client, config, collectors, interval, node).await {
+            let name = node.metadata.name.as_deref().unwrap_or("<unnamed>");
+            error!("Node monitoring failed for node {name}: {error}");
+            failed += 1;
+        }
+    }
+    info!(
+        "Reconciled node monitoring for {} nodes, {failed} failed",
+        node_list.items.len()
+    );
+    Ok(())
+}
+
+async fn reconcile_node(
+    client: &Client,
+    config: &PinglowConfig,
+    collectors: &[BuiltinCollector],
+    interval: u64,
+    node: &Node,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let credential_api: Api<ApiKeyBinding> =
         Api::namespaced(client.clone(), &config.node_credentials_namespace);
     let check_api: Api<Check> = Api::namespaced(client.clone(), &config.target_namespace);
     let group_api: Api<CheckGroup> = Api::namespaced(client.clone(), &config.target_namespace);
 
-    let node_count = node_list.items.len();
-    for node in node_list.items {
-        let Some(node_name) = node.metadata.name.clone() else {
-            continue;
-        };
-        let target = resource_name(&node_name);
-        if target.is_empty() {
-            warn!("Node name cannot be converted to a Pinglow target: {node_name}");
-            continue;
-        }
-        // Kubernetes garbage-collects these objects when the Node is deleted.
-        let owners = node.owner_ref(&()).map(|owner| vec![owner]);
-        let binding_name = format!("pinglow-node-{target}");
-        let binding = ApiKeyBinding::new(
+    let Some(node_name) = node.metadata.name.clone() else {
+        return Ok(());
+    };
+    let target = resource_name(&node_name);
+    if target.is_empty() {
+        warn!("Node name cannot be converted to a Pinglow target: {node_name}");
+        return Ok(());
+    }
+    // Kubernetes garbage-collects these objects when the Node is deleted.
+    let owners = node.owner_ref(&()).map(|owner| vec![owner]);
+    let binding_name = format!("pinglow-node-{target}");
+    let binding = ApiKeyBinding::new(
+        &binding_name,
+        pinglow_common::ApiKeyBindingSpec {
+            role: UserRole::Operator,
+            secret_name: Some(format!("{binding_name}-api-key")),
+            check_groups: None,
+            agent_target: None,
+            agent_targets: Some(
+                std::iter::once(node_name.clone())
+                    .chain(
+                        config
+                            .node_cluster_checks
+                            .then(|| "kube-cluster".to_string()),
+                    )
+                    .collect(),
+            ),
+        },
+    );
+    let mut binding = binding;
+    binding.metadata.owner_references = owners.clone();
+    binding.metadata.namespace = Some(config.node_credentials_namespace.clone());
+    binding.metadata.labels = Some(
+        [
+            ("pinglow.io/node-monitoring".to_string(), "true".to_string()),
+            ("pinglow.io/node".to_string(), node_name.clone()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    credential_api
+        .patch(
             &binding_name,
-            pinglow_common::ApiKeyBindingSpec {
-                role: UserRole::Operator,
-                secret_name: Some(format!("{binding_name}-api-key")),
-                check_groups: None,
-                agent_target: None,
-                agent_targets: Some(
-                    std::iter::once(node_name.clone())
-                        .chain(
-                            config
-                                .node_cluster_checks
-                                .then(|| "kube-cluster".to_string()),
-                        )
-                        .collect(),
-                ),
+            &PatchParams::apply("pinglow-node-monitoring"),
+            &Patch::Apply(&binding),
+        )
+        .await?;
+
+    let group_name = format!("pinglow-node-{target}");
+
+    let mut group = CheckGroup::new(
+        &group_name,
+        CheckGroupSpec {
+            displayName: node_name.clone(),
+        },
+    );
+    group.metadata.owner_references = owners.clone();
+    group.metadata.namespace = Some(config.target_namespace.clone());
+    group_api
+        .patch(
+            &group_name,
+            &PatchParams::apply("pinglow-node-monitoring"),
+            &Patch::Apply(&group),
+        )
+        .await?;
+
+    for collector in collectors {
+        let kind = collector_name(collector);
+        let check_name = format!("{target}-{kind}");
+        let mut check = Check::new(
+            &check_name,
+            CheckSpec {
+                groupRef: Some(group_name.clone()),
+                scriptRef: None,
+                collector: Some(collector.clone()),
+                runOn: Some(format!("agent/{node_name}")),
+                interval: Some(interval),
+                secretRefs: None,
+                telegramChannelRefs: None,
+                muteNotifications: None,
+                muteNotificationsUntil: None,
+                notificationFailureThreshold: None,
+                notificationRecoveryThreshold: None,
+                notificationFlappingThreshold: None,
+                passive: false,
             },
         );
-        let mut binding = binding;
-        binding.metadata.owner_references = owners.clone();
-        binding.metadata.namespace = Some(config.node_credentials_namespace.clone());
-        binding.metadata.labels = Some(
+        check.metadata.owner_references = owners.clone();
+        check.metadata.namespace = Some(config.target_namespace.clone());
+        check.metadata.labels = Some(
             [
                 ("pinglow.io/node-monitoring".to_string(), "true".to_string()),
                 ("pinglow.io/node".to_string(), node_name.clone()),
@@ -135,72 +213,13 @@ async fn reconcile_once(
             .into_iter()
             .collect(),
         );
-        credential_api
+        check_api
             .patch(
-                &binding_name,
-                &PatchParams::apply("pinglow-node-monitoring"),
-                &Patch::Apply(&binding),
-            )
-            .await?;
-
-        let group_name = format!("pinglow-node-{target}");
-
-        let mut group = CheckGroup::new(
-            &group_name,
-            CheckGroupSpec {
-                displayName: node_name.clone(),
-            },
-        );
-        group.metadata.owner_references = owners.clone();
-        group.metadata.namespace = Some(config.target_namespace.clone());
-        group_api
-            .patch(
-                &group_name,
-                &PatchParams::apply("pinglow-node-monitoring"),
-                &Patch::Apply(&group),
-            )
-            .await?;
-
-        for collector in collectors {
-            let kind = collector_name(collector);
-            let check_name = format!("{target}-{kind}");
-            let mut check = Check::new(
                 &check_name,
-                CheckSpec {
-                    groupRef: Some(group_name.clone()),
-                    scriptRef: None,
-                    collector: Some(collector.clone()),
-                    runOn: Some(format!("agent/{node_name}")),
-                    interval: Some(interval),
-                    secretRefs: None,
-                    telegramChannelRefs: None,
-                    muteNotifications: None,
-                    muteNotificationsUntil: None,
-                    notificationFailureThreshold: None,
-                    notificationRecoveryThreshold: None,
-                    notificationFlappingThreshold: None,
-                    passive: false,
-                },
-            );
-            check.metadata.owner_references = owners.clone();
-            check.metadata.namespace = Some(config.target_namespace.clone());
-            check.metadata.labels = Some(
-                [
-                    ("pinglow.io/node-monitoring".to_string(), "true".to_string()),
-                    ("pinglow.io/node".to_string(), node_name.clone()),
-                ]
-                .into_iter()
-                .collect(),
-            );
-            check_api
-                .patch(
-                    &check_name,
-                    &PatchParams::apply("pinglow-node-monitoring"),
-                    &Patch::Apply(&check),
-                )
-                .await?;
-        }
+                &PatchParams::apply("pinglow-node-monitoring"),
+                &Patch::Apply(&check),
+            )
+            .await?;
     }
-    info!("Reconciled node monitoring for {} nodes", node_count);
     Ok(())
 }
