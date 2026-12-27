@@ -1,12 +1,15 @@
 # syntax=docker/dockerfile:1.29
 
+# Set by BuildKit for each target platform; selects the matching build context.
+ARG TARGETARCH
+
+FROM bin_${TARGETARCH} AS binaries
+
 FROM debian:bookworm-slim
 
-ARG TARGETARCH
 ARG BINARY_NAME
 
-COPY --from=bin_amd64 ${BINARY_NAME} /usr/local/bin/pinglow
-COPY --from=bin_arm64 ${BINARY_NAME} /usr/local/bin/pinglow
+COPY --from=binaries ${BINARY_NAME} /usr/local/bin/pinglow
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
   && rm -rf /var/lib/apt/lists/*

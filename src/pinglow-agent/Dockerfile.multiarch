@@ -1,8 +1,12 @@
 # syntax=docker/dockerfile:1.29
 
+# Set by BuildKit for each target platform; selects the matching build context.
+ARG TARGETARCH
+
+FROM bin_${TARGETARCH} AS binaries
+
 FROM debian:bookworm-slim
 
-ARG TARGETARCH
 ARG BINARY_NAME=pinglow-agent
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -15,10 +19,8 @@ RUN addgroup --system --gid 10000 pinglow-agent && \
     adduser --system --uid 10001 --ingroup pinglow-check --home /nonexistent \
       --no-create-home --disabled-password --disabled-login pinglow-check
 
-COPY --from=bin_amd64 ${BINARY_NAME} /usr/local/bin/pinglow-agent
-COPY --from=bin_arm64 ${BINARY_NAME} /usr/local/bin/pinglow-agent
-COPY --from=bin_amd64 pinglow-check-launcher /usr/local/bin/pinglow-check-launcher
-COPY --from=bin_arm64 pinglow-check-launcher /usr/local/bin/pinglow-check-launcher
+COPY --from=binaries ${BINARY_NAME} /usr/local/bin/pinglow-agent
+COPY --from=binaries pinglow-check-launcher /usr/local/bin/pinglow-check-launcher
 
 RUN chown pinglow-agent:pinglow-agent /usr/local/bin/pinglow-agent && \
     chmod 755 /usr/local/bin/pinglow-agent && \
