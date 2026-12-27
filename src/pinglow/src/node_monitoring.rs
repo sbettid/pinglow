@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use k8s_openapi::api::core::v1::Node;
+use k8s_openapi::api::core::v1::{Node, Secret};
 use kube::{
     api::{ListParams, Patch, PatchParams},
     Api, Client, Resource,
@@ -82,6 +82,35 @@ pub async fn run(config: PinglowConfig) -> Result<(), Box<dyn std::error::Error 
     }
 }
 
+fn key_expired(created_at: i64, now: i64, ttl_hours: u64) -> bool {
+    let ttl_seconds = i64::try_from(ttl_hours.saturating_mul(3600)).unwrap_or(i64::MAX);
+    ttl_hours > 0 && now.saturating_sub(created_at) >= ttl_seconds
+}
+
+/// Deletes an old key Secret. The API key controller owns it and creates a new one.
+async fn rotate_expired_key(
+    client: &Client,
+    config: &PinglowConfig,
+    secret_name: &str,
+) -> Result<(), kube::Error> {
+    let secrets: Api<Secret> = Api::namespaced(client.clone(), &config.node_credentials_namespace);
+    let Some(secret) = secrets.get_opt(secret_name).await? else {
+        return Ok(());
+    };
+    let expired = secret.metadata.creation_timestamp.is_some_and(|created| {
+        key_expired(
+            created.0.as_second(),
+            chrono::Utc::now().timestamp(),
+            config.node_key_ttl_hours,
+        )
+    });
+    if expired {
+        secrets.delete(secret_name, &Default::default()).await?;
+        info!("Rotating node API key {secret_name}");
+    }
+    Ok(())
+}
+
 async fn reconcile_once(
     client: &Client,
     config: &PinglowConfig,
@@ -158,6 +187,7 @@ async fn reconcile_node(
         .into_iter()
         .collect(),
     );
+    rotate_expired_key(client, config, &format!("{binding_name}-api-key")).await?;
     credential_api
         .patch(
             &binding_name,

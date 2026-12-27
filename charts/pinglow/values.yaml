@@ -83,6 +83,8 @@ nodeMonitoring:
     tag: ""
     pullPolicy: IfNotPresent
   controllerUrl: ""
+  # Node API keys are replaced after this many hours. 0 disables rotation.
+  keyTtlHours: 24
   intervalSeconds: 60
   # Checks created automatically for every node. Empty creates none.
   # Supported types: memory, disk and load. Thresholds must be numbers,

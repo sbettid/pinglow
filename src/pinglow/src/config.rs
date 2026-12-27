@@ -11,6 +11,7 @@ pub struct PinglowConfig {
     pub node_enrollment_audience: String,
     pub node_monitoring_checks: Vec<String>,
     pub node_cluster_checks: bool,
+    pub node_key_ttl_hours: u64,
     pub db: String,
     pub db_host: String,
     pub db_user: String,
@@ -56,6 +57,9 @@ pub fn get_config_from_env() -> PinglowConfig {
         node_cluster_checks: env::var("NODE_CLUSTER_CHECKS_ENABLED")
             .map(|value| value == "true")
             .unwrap_or(false),
+        node_key_ttl_hours: env::var("NODE_KEY_TTL_HOURS")
+            .map(|value| value.parse().expect("NODE_KEY_TTL_HOURS must be an integer"))
+            .unwrap_or(24),
         node_monitoring_checks: env::var("NODE_MONITORING_CHECKS")
             .map(|value| {
                 serde_json::from_str(&value)

@@ -84,6 +84,8 @@ spec:
                value: {{ .Values.nodeMonitoring.collectors | toJson | quote }}
              - name: NODE_CLUSTER_CHECKS_ENABLED
                value: {{ .Values.nodeMonitoring.clusterChecks | quote }}
+             - name: NODE_KEY_TTL_HOURS
+               value: {{ .Values.nodeMonitoring.keyTtlHours | quote }}
              - name: NODE_MONITORING_CHECKS
                value: {{ .Values.nodeMonitoring.checks | toJson | quote }}
              - name: NODE_MONITORING_INTERVAL

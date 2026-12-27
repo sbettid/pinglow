@@ -94,28 +94,12 @@ async fn main() -> Result<()> {
         .timeout(Duration::from_secs(45))
         .build()?;
     let base_url = config.controller_url.trim_end_matches('/');
-    let (api_key, mut allowed_checks) = if let Some(token_file) = &config.kube_token_file {
-        let token = fs::read_to_string(token_file)
-            .with_context(|| format!("reading {}", token_file.display()))?
-            .trim()
-            .to_owned();
+    let (mut api_key, mut allowed_checks) = if let Some(token_file) = &config.kube_token_file {
         let node_name = config
             .node_name
-            .clone()
+            .as_deref()
             .ok_or_else(|| anyhow::anyhow!("nodeName is required for Kubernetes enrollment"))?;
-        let response = client
-            .post(format!("{base_url}/agent/enroll"))
-            .json(&serde_json::json!({ "token": token, "nodeName": node_name }))
-            .send()
-            .await
-            .context("Kubernetes agent enrollment request failed")?;
-        if !response.status().is_success() {
-            bail!(
-                "Kubernetes agent enrollment failed with HTTP {}",
-                response.status()
-            );
-        }
-        let enrollment: AgentEnrollment = response.json().await?;
+        let enrollment = enroll(&client, base_url, token_file, node_name).await?;
         (enrollment.api_key, enrollment.allowed_checks)
     } else {
         let api_key_file = config
@@ -144,7 +128,21 @@ async fn main() -> Result<()> {
         let response = match response {
             Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => continue,
             Ok(response) if response.status() == reqwest::StatusCode::UNAUTHORIZED => {
-                bail!("Agent credentials were rejected by the controller")
+                let (Some(token_file), Some(node_name)) =
+                    (&config.kube_token_file, &config.node_name)
+                else {
+                    bail!("Agent credentials were rejected by the controller")
+                };
+                // Node keys are rotated, so fetch the current one.
+                match enroll(&client, base_url, token_file, node_name).await {
+                    Ok(enrollment) => {
+                        api_key = enrollment.api_key;
+                        allowed_checks = enrollment.allowed_checks;
+                    }
+                    Err(error) => warn!("Could not renew agent credentials: {error:#}"),
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
             }
             Ok(response) if response.status().is_success() => response,
             Ok(response) => {
@@ -174,8 +172,11 @@ async fn main() -> Result<()> {
             if let (Some(token_file), Some(node_name)) =
                 (&config.kube_token_file, &config.node_name)
             {
-                match refresh_allowed_checks(&client, base_url, token_file, node_name).await {
-                    Ok(checks) => allowed_checks = checks,
+                match enroll(&client, base_url, token_file, node_name).await {
+                    Ok(enrollment) => {
+                        api_key = enrollment.api_key;
+                        allowed_checks = enrollment.allowed_checks;
+                    }
                     Err(error) => warn!("Could not refresh allowed checks: {error}"),
                 }
             }
@@ -225,7 +226,21 @@ async fn main() -> Result<()> {
         };
 
         let submit_url = format!("{base_url}/agent/jobs/{}/result", job.id);
-        if let Err(error) = submit_result(&client, &submit_url, &api_key, &result).await {
+        let mut submitted = submit_result(&client, &submit_url, &api_key, &result).await;
+        if submitted.is_err() {
+            if let (Some(token_file), Some(node_name)) =
+                (&config.kube_token_file, &config.node_name)
+            {
+                if let Ok(enrollment) = enroll(&client, base_url, token_file, node_name).await {
+                    if enrollment.api_key != api_key {
+                        api_key = enrollment.api_key;
+                        allowed_checks = enrollment.allowed_checks;
+                        submitted = submit_result(&client, &submit_url, &api_key, &result).await;
+                    }
+                }
+            }
+        }
+        if let Err(error) = submitted {
             warn!("Could not submit result for job {}: {error}", job.id);
         }
     }
@@ -297,23 +312,26 @@ fn validate_config(config: &AgentConfig) -> Result<()> {
     Ok(())
 }
 
-async fn refresh_allowed_checks(
+async fn enroll(
     client: &reqwest::Client,
     base_url: &str,
     token_file: &std::path::Path,
     node_name: &str,
-) -> Result<Vec<String>> {
+) -> Result<AgentEnrollment> {
     // Read the token each time, because Kubernetes rotates it.
-    let token = fs::read_to_string(token_file)?;
-    let enrollment: AgentEnrollment = client
+    let token = fs::read_to_string(token_file)
+        .with_context(|| format!("reading {}", token_file.display()))?;
+    let enrollment = client
         .post(format!("{base_url}/agent/enroll"))
         .json(&serde_json::json!({ "token": token.trim(), "nodeName": node_name }))
         .send()
-        .await?
-        .error_for_status()?
+        .await
+        .context("Kubernetes agent enrollment request failed")?
+        .error_for_status()
+        .context("Kubernetes agent enrollment failed")?
         .json()
         .await?;
-    Ok(enrollment.allowed_checks)
+    Ok(enrollment)
 }
 
 #[cfg(test)]

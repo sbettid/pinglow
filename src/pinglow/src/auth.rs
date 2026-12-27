@@ -188,7 +188,10 @@ pub async fn reconcile_api_keys_in_namespace(
         state,
         namespace,
     });
+    let secrets = Api::<Secret>::namespaced(context.client.clone(), &context.namespace);
     Controller::new(bindings, watcher::Config::default())
+        // Recreate a key as soon as its Secret is deleted.
+        .owns(secrets, watcher::Config::default())
         .run(reconcile_api_key, api_key_error_policy, context)
         .for_each(|result| async move {
             if let Err(error) = result {
