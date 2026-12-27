@@ -5,7 +5,7 @@ use futures::StreamExt;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use k8s_openapi::{
     api::{
-        authentication::v1::{TokenReview, TokenReviewSpec},
+        authentication::v1::{TokenReview, TokenReviewSpec, TokenReviewStatus},
         core::v1::{Node, Pod, Secret},
     },
     ByteString,
@@ -340,6 +340,71 @@ fn node_resource_name(node: &str) -> String {
     name.trim_matches(|ch| ch == '-' || ch == '.').to_string()
 }
 
+fn review_accepts_audience(status: Option<&TokenReviewStatus>, expected: &str) -> bool {
+    status.is_some_and(|status| {
+        status.authenticated == Some(true)
+            && status
+                .audiences
+                .as_ref()
+                .is_some_and(|audiences| audiences.iter().any(|audience| audience == expected))
+    })
+}
+
+#[derive(Debug)]
+struct ClaimedPod<'a> {
+    name: &'a str,
+    uid: Option<&'a str>,
+}
+
+/// Checks the claims of a token that TokenReview has already verified.
+fn validate_agent_claims<'a>(
+    claims: &'a Value,
+    namespace: &str,
+    service_account: &str,
+    node_name: &str,
+) -> Result<ClaimedPod<'a>, Status> {
+    let claim = |pointer: &str| claims.pointer(pointer).and_then(Value::as_str);
+    let pod_name = claim("/kubernetes.io/pod/name").ok_or(Status::Unauthorized)?;
+    let pod_namespace = claim("/kubernetes.io/namespace")
+        .or_else(|| claim("/kubernetes.io/pod/namespace"))
+        .ok_or(Status::Unauthorized)?;
+    let claimed_node = claim("/kubernetes.io/node/name").ok_or(Status::Unauthorized)?;
+    let claimed_account =
+        claim("/kubernetes.io/serviceaccount/name").ok_or(Status::Unauthorized)?;
+    if pod_namespace != namespace || claimed_account != service_account || claimed_node != node_name
+    {
+        return Err(Status::Forbidden);
+    }
+    Ok(ClaimedPod {
+        name: pod_name,
+        uid: claim("/kubernetes.io/pod/uid"),
+    })
+}
+
+fn validate_agent_pod(
+    pod: &Pod,
+    claimed_uid: Option<&str>,
+    daemonset: &str,
+    node_name: &str,
+) -> Result<(), Status> {
+    let on_node = pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref()) == Some(node_name);
+    let same_pod = pod.metadata.uid.is_none() || pod.metadata.uid.as_deref() == claimed_uid;
+    let from_daemonset = pod
+        .metadata
+        .owner_references
+        .as_ref()
+        .is_some_and(|owners| {
+            owners
+                .iter()
+                .any(|owner| owner.kind == "DaemonSet" && owner.name == daemonset)
+        });
+    if on_node && same_pod && from_daemonset {
+        Ok(())
+    } else {
+        Err(Status::Forbidden)
+    }
+}
+
 #[post("/agent/enroll", data = "<request>")]
 pub async fn agent_enroll(
     config: &State<PinglowConfig>,
@@ -366,83 +431,29 @@ pub async fn agent_enroll(
         )
         .await
         .map_err(|_| Status::Unauthorized)?;
-    let authenticated = review
-        .status
-        .as_ref()
-        .and_then(|status| status.authenticated)
-        .unwrap_or(false);
-    let audiences = review
-        .status
-        .as_ref()
-        .and_then(|status| status.audiences.as_ref())
-        .map(|audiences| {
-            audiences
-                .iter()
-                .any(|audience| audience == &config.node_enrollment_audience)
-        })
-        .unwrap_or(false);
-    if !authenticated || !audiences {
+    if !review_accepts_audience(review.status.as_ref(), &config.node_enrollment_audience) {
         return Err(Status::Unauthorized);
     }
 
     let claims = decode_unverified_sa_claims(&request.token).ok_or(Status::Unauthorized)?;
-    let pod_name = claims
-        .pointer("/kubernetes.io/pod/name")
-        .and_then(Value::as_str)
-        .ok_or(Status::Unauthorized)?;
-    let pod_namespace = claims
-        .pointer("/kubernetes.io/namespace")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            claims
-                .pointer("/kubernetes.io/pod/namespace")
-                .and_then(Value::as_str)
-        })
-        .ok_or(Status::Unauthorized)?;
-    let pod_uid = claims
-        .pointer("/kubernetes.io/pod/uid")
-        .and_then(Value::as_str);
-    let claimed_node = claims
-        .pointer("/kubernetes.io/node/name")
-        .and_then(Value::as_str)
-        .ok_or(Status::Unauthorized)?;
-    let service_account = claims
-        .pointer("/kubernetes.io/serviceaccount/name")
-        .and_then(Value::as_str)
-        .ok_or(Status::Unauthorized)?;
-    if pod_namespace != config.node_agent_namespace
-        || service_account != config.node_agent_service_account
-        || claimed_node != request.node_name
-    {
-        return Err(Status::Forbidden);
-    }
+    let claimed_pod = validate_agent_claims(
+        &claims,
+        &config.node_agent_namespace,
+        &config.node_agent_service_account,
+        &request.node_name,
+    )?;
 
     let pod_api: Api<Pod> = Api::namespaced(client.clone(), &config.node_agent_namespace);
     let pod = pod_api
-        .get(pod_name)
+        .get(claimed_pod.name)
         .await
         .map_err(|_| Status::Unauthorized)?;
-    if pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref())
-        != Some(request.node_name.as_str())
-    {
-        return Err(Status::Forbidden);
-    }
-    if pod.metadata.uid.as_deref().is_some() && pod.metadata.uid.as_deref() != pod_uid {
-        return Err(Status::Forbidden);
-    }
-    let is_daemonset_pod = pod
-        .metadata
-        .owner_references
-        .as_ref()
-        .map(|owners| {
-            owners
-                .iter()
-                .any(|owner| owner.kind == "DaemonSet" && owner.name == config.node_agent_daemonset)
-        })
-        .unwrap_or(false);
-    if !is_daemonset_pod {
-        return Err(Status::Forbidden);
-    }
+    validate_agent_pod(
+        &pod,
+        claimed_pod.uid,
+        &config.node_agent_daemonset,
+        &request.node_name,
+    )?;
     let node_api: Api<Node> = Api::all(client.clone());
     node_api
         .get(&request.node_name)
@@ -1015,6 +1026,84 @@ async fn verify_id_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn agent_claims() -> Value {
+        serde_json::json!({ "kubernetes.io": {
+            "namespace": "pinglow",
+            "pod": { "name": "agent-abc", "uid": "pod-uid" },
+            "node": { "name": "node-a" },
+            "serviceaccount": { "name": "pinglow-node-agent" }
+        }})
+    }
+
+    fn agent_pod() -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {
+                "uid": "pod-uid",
+                "ownerReferences": [{
+                    "apiVersion": "apps/v1", "kind": "DaemonSet",
+                    "name": "pinglow-node-agent", "uid": "daemonset-uid"
+                }]
+            },
+            "spec": { "nodeName": "node-a", "containers": [] }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn enrollment_requires_an_authenticated_token_for_our_audience() {
+        let status = |authenticated, audience: &str| TokenReviewStatus {
+            authenticated: Some(authenticated),
+            audiences: Some(vec![audience.to_string()]),
+            ..Default::default()
+        };
+        assert!(review_accepts_audience(
+            Some(&status(true, "agent")),
+            "agent"
+        ));
+        assert!(!review_accepts_audience(
+            Some(&status(false, "agent")),
+            "agent"
+        ));
+        assert!(!review_accepts_audience(
+            Some(&status(true, "other")),
+            "agent"
+        ));
+        assert!(!review_accepts_audience(None, "agent"));
+    }
+
+    #[test]
+    fn enrollment_rejects_wrong_namespace_service_account_or_node() {
+        let claims = agent_claims();
+        let check = |namespace, account, node| {
+            validate_agent_claims(&claims, namespace, account, node).map(|_| ())
+        };
+        assert_eq!(check("pinglow", "pinglow-node-agent", "node-a"), Ok(()));
+        for (namespace, account, node) in [
+            ("other", "pinglow-node-agent", "node-a"),
+            ("pinglow", "other", "node-a"),
+            ("pinglow", "pinglow-node-agent", "node-b"),
+        ] {
+            assert_eq!(check(namespace, account, node), Err(Status::Forbidden));
+        }
+    }
+
+    #[test]
+    fn enrollment_rejects_a_pod_that_is_not_the_claimed_agent() {
+        let pod = agent_pod();
+        let check = |uid, daemonset, node| validate_agent_pod(&pod, uid, daemonset, node);
+        assert_eq!(
+            check(Some("pod-uid"), "pinglow-node-agent", "node-a"),
+            Ok(())
+        );
+        for (uid, daemonset, node) in [
+            (Some("old-uid"), "pinglow-node-agent", "node-a"),
+            (Some("pod-uid"), "other", "node-a"),
+            (Some("pod-uid"), "pinglow-node-agent", "node-b"),
+        ] {
+            assert_eq!(check(uid, daemonset, node), Err(Status::Forbidden));
+        }
+    }
 
     fn test_claims(additional: Value) -> Claims {
         Claims {

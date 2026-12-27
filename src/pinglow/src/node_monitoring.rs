@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use k8s_openapi::api::core::v1::{Node, Secret};
+use k8s_openapi::{
+    api::core::v1::{Node, Secret},
+    apimachinery::pkg::apis::meta::v1::OwnerReference,
+};
 use kube::{
     api::{ListParams, Patch, PatchParams},
     Api, Client, Resource,
@@ -39,6 +42,52 @@ fn collector_name(collector: &BuiltinCollector) -> &'static str {
         BuiltinCollector::Memory { .. } => "memory",
         BuiltinCollector::Load { .. } => "load",
     }
+}
+
+fn node_targets(node_name: &str, cluster_checks: bool) -> Vec<String> {
+    std::iter::once(node_name.to_string())
+        .chain(cluster_checks.then(|| "kube-cluster".to_string()))
+        .collect()
+}
+
+fn node_check(
+    config: &PinglowConfig,
+    node_name: &str,
+    target: &str,
+    group_name: &str,
+    collector: &BuiltinCollector,
+    interval: u64,
+    owners: Option<Vec<OwnerReference>>,
+) -> Check {
+    let mut check = Check::new(
+        &format!("{target}-{}", collector_name(collector)),
+        CheckSpec {
+            groupRef: Some(group_name.to_string()),
+            scriptRef: None,
+            collector: Some(collector.clone()),
+            runOn: Some(format!("agent/{node_name}")),
+            interval: Some(interval),
+            secretRefs: None,
+            telegramChannelRefs: None,
+            muteNotifications: None,
+            muteNotificationsUntil: None,
+            notificationFailureThreshold: None,
+            notificationRecoveryThreshold: None,
+            notificationFlappingThreshold: None,
+            passive: false,
+        },
+    );
+    check.metadata.owner_references = owners;
+    check.metadata.namespace = Some(config.target_namespace.clone());
+    check.metadata.labels = Some(
+        [
+            ("pinglow.io/node-monitoring".to_string(), "true".to_string()),
+            ("pinglow.io/node".to_string(), node_name.to_string()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    check
 }
 
 pub async fn run(config: PinglowConfig) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -165,15 +214,7 @@ async fn reconcile_node(
             secret_name: Some(format!("{binding_name}-api-key")),
             check_groups: None,
             agent_target: None,
-            agent_targets: Some(
-                std::iter::once(node_name.clone())
-                    .chain(
-                        config
-                            .node_cluster_checks
-                            .then(|| "kube-cluster".to_string()),
-                    )
-                    .collect(),
-            ),
+            agent_targets: Some(node_targets(&node_name, config.node_cluster_checks)),
         },
     );
     let mut binding = binding;
@@ -215,36 +256,16 @@ async fn reconcile_node(
         .await?;
 
     for collector in collectors {
-        let kind = collector_name(collector);
-        let check_name = format!("{target}-{kind}");
-        let mut check = Check::new(
-            &check_name,
-            CheckSpec {
-                groupRef: Some(group_name.clone()),
-                scriptRef: None,
-                collector: Some(collector.clone()),
-                runOn: Some(format!("agent/{node_name}")),
-                interval: Some(interval),
-                secretRefs: None,
-                telegramChannelRefs: None,
-                muteNotifications: None,
-                muteNotificationsUntil: None,
-                notificationFailureThreshold: None,
-                notificationRecoveryThreshold: None,
-                notificationFlappingThreshold: None,
-                passive: false,
-            },
+        let check = node_check(
+            config,
+            &node_name,
+            &target,
+            &group_name,
+            collector,
+            interval,
+            owners.clone(),
         );
-        check.metadata.owner_references = owners.clone();
-        check.metadata.namespace = Some(config.target_namespace.clone());
-        check.metadata.labels = Some(
-            [
-                ("pinglow.io/node-monitoring".to_string(), "true".to_string()),
-                ("pinglow.io/node".to_string(), node_name.clone()),
-            ]
-            .into_iter()
-            .collect(),
-        );
+        let check_name = check.metadata.name.clone().unwrap_or_default();
         check_api
             .patch(
                 &check_name,
@@ -254,4 +275,22 @@ async fn reconcile_node(
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cluster_target_is_opt_in() {
+        assert_eq!(node_targets("node-a", false), ["node-a"]);
+        assert_eq!(node_targets("node-a", true), ["node-a", "kube-cluster"]);
+    }
+
+    #[test]
+    fn keys_expire_after_their_ttl_unless_rotation_is_disabled() {
+        assert!(!key_expired(0, 3599, 1));
+        assert!(key_expired(0, 3600, 1));
+        assert!(!key_expired(0, i64::MAX, 0));
+    }
 }
