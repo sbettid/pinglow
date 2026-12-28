@@ -16,7 +16,7 @@ spec:
     spec:
       initContainers:
         - name: configure-acl
-          image: redis:8.10-alpine
+          image: redis:8.12-alpine
           command: ["/bin/sh", "-ec"]
           args:
             - |
@@ -56,7 +56,7 @@ spec:
               mountPath: /acl
       containers:
         - name: redis
-          image: redis:8.10-alpine
+          image: redis:8.12-alpine
           args:
             - "--aclfile"
             - "/etc/redis/users.acl"
