@@ -6,7 +6,7 @@ use env_logger::{self, Builder};
 use log::{error, info};
 use pinglow::check::Check;
 use pinglow::{load_single_runnable_check, results};
-use pinglow_common::redis::init_streams;
+use pinglow_common::redis::{init_streams, migrate_streams};
 use tokio::signal::unix::signal;
 use tokio::sync::mpsc::Sender;
 use tokio::{
@@ -83,6 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     {
         let mut conn = redis_client.get_multiplexed_async_connection().await?;
         init_streams(&mut conn).await;
+        migrate_streams(&mut conn).await?;
     } // conn dropped here
 
     // Hashmap that holds the checks currently loaded

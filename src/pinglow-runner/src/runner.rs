@@ -5,6 +5,7 @@ use pinglow_common::{
     error::SerializeError,
     redis::{
         ack_and_delete, publish_result, redis_client, resolve_script, stream_max_len_from_env,
+        STREAM_FORMAT_KEY,
     },
 };
 use redis::AsyncConnectionConfig;
@@ -16,6 +17,14 @@ use crate::{
     executor::{execute_check, initialize_check_workspaces, ExecutorConfig},
     queue::fetch_task,
 };
+
+async fn streams_ready(client: &redis::Client) -> Result<bool, redis::RedisError> {
+    let mut conn = client.get_multiplexed_async_connection().await?;
+    redis::cmd("EXISTS")
+        .arg(STREAM_FORMAT_KEY)
+        .query_async(&mut conn)
+        .await
+}
 
 pub async fn run() -> anyhow::Result<()> {
     let redis_client = redis_client()?;
@@ -47,6 +56,16 @@ pub async fn run() -> anyhow::Result<()> {
     let mut async_connection = AsyncConnectionConfig::new();
     async_connection = async_connection.set_connection_timeout(Some(Duration::from_secs(30)));
     async_connection = async_connection.set_response_timeout(Some(Duration::from_secs(30)));
+
+    // Do not reclaim old jobs before the controller has cleaned them up
+    while !shutdown.is_cancelled() {
+        match streams_ready(&redis_client).await {
+            Ok(true) => break,
+            Ok(false) => info!("Waiting for the controller to prepare the streams"),
+            Err(e) => error!("Error checking the stream format: {e}"),
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
 
     loop {
         if shutdown.is_cancelled() {
