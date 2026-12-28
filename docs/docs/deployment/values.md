@@ -53,6 +53,8 @@ The runner container starts as UID `0` with only `SETUID` and `SETGID` added and
 | Value | Default | Description |
 | --- | --- | --- |
 | `redis.secretName` | `""` | Controller Secret with a `REDIS_PASSWORD` key. When empty, the chart generates it as `pinglow-redis-password` by default. The runner has a separate ACL user and password. |
+| `redis.streamMaxLen` | `10000` | Approximate maximum number of entries in each Redis stream. When a backlog exceeds it, the oldest entries are dropped. |
+| `redis.resources` | requests `100m`/`128Mi`, limits `500m`/`512Mi` | Resource requests and limits of the bundled Redis. |
 
 ## Bundled TimescaleDB (`timescaledb`)
 

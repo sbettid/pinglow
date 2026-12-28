@@ -20,6 +20,8 @@ use crate::{
 };
 use pinglow_common::{error::SerializeError, redis::check_stream_for_target};
 
+use crate::scripts::store_script_if_missing;
+
 #[derive(Clone, Debug)]
 struct ScheduledCheck {
     definition: Arc<Check>,
@@ -194,6 +196,10 @@ pub async fn enqueue_check(
         let ttl = check.interval.unwrap_or(300).clamp(1, 300);
         queued_check.expires_at = Some(Utc::now() + ChronoDuration::seconds(ttl as i64));
     }
+    if let (Some(name), Some(script)) = (&check.script_ref, &check.script) {
+        store_script_if_missing(conn, name, script).await?;
+        queued_check.script = None;
+    }
     let payload = serde_json::to_string(&queued_check)
         .map_err(|e| SerializeError::SerializationError(format!("Error serializing check: {e}")))?;
 
@@ -243,6 +249,7 @@ mod tests {
         Arc::new(PinglowCheck {
             passive: false,
             script: None,
+            script_ref: None,
             collector: None,
             interval: Some(60),
             check_name: name.to_owned(),

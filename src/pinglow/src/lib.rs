@@ -30,6 +30,7 @@ pub mod error;
 pub mod notifications;
 pub mod results;
 pub mod scheduler;
+pub mod scripts;
 pub mod stale;
 
 pub(crate) fn notification_mute_state(
@@ -169,6 +170,7 @@ pub async fn load_single_runnable_check(
     let runnable_check = PinglowCheck {
         passive: check.spec.passive,
         script: script.map(|s| s.spec),
+        script_ref: check.spec.scriptRef.clone(),
         collector: check.spec.collector.clone(),
         interval: check.spec.interval,
         check_name,

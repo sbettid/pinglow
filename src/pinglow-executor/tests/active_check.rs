@@ -73,6 +73,7 @@ print('active check succeeded')
     );
     let check = PinglowCheck {
         passive: false,
+        script_ref: None,
         script: Some(ScriptSpec {
             content: script,
             python_requirements: Some(vec![]),
@@ -136,6 +137,7 @@ async fn privileged_check_uses_the_dedicated_uid_without_capabilities() {
     let parent_uid = unsafe { libc::geteuid() };
     let check = PinglowCheck {
         passive: false,
+        script_ref: None,
         script: Some(ScriptSpec {
             content: r#"import os
 uid = os.getuid()

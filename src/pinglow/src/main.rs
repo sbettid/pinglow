@@ -6,7 +6,7 @@ use env_logger::{self, Builder};
 use log::{error, info};
 use pinglow::check::Check;
 use pinglow::{load_single_runnable_check, results};
-use pinglow_common::redis::init_streams;
+use pinglow_common::redis::{init_streams, migrate_streams};
 use tokio::signal::unix::signal;
 use tokio::sync::mpsc::Sender;
 use tokio::{
@@ -21,6 +21,7 @@ use pinglow::api::start_rocket;
 use pinglow::check::SharedPinglowChecks;
 use pinglow::controller::watch_resources;
 use pinglow::scheduler::RunnableCheckEvent;
+use pinglow::scripts::sync_scripts;
 use pinglow::stale;
 use pinglow::{
     check::SharedChecks,
@@ -82,6 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     {
         let mut conn = redis_client.get_multiplexed_async_connection().await?;
         init_streams(&mut conn).await;
+        migrate_streams(&mut conn).await?;
     } // conn dropped here
 
     // Hashmap that holds the checks currently loaded
@@ -93,6 +95,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     // Load all the available checks
     load_checks(&config, event_tx.clone(), shared_original_checks.clone()).await?;
+
+    // Keep the scripts referenced by the queued jobs up to date in Redis
+    tokio::spawn(sync_scripts(
+        Api::namespaced(Client::try_default().await?, &config.target_namespace),
+        redis_client.clone(),
+    ));
 
     // Thread to watch for the changes in Pinglow resources
     tokio::spawn(watch_resources(

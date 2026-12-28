@@ -39,6 +39,8 @@ spec:
               mountPath: /home/pinglow-runner
               readOnly: false
           env:
+            - name: REDIS_STREAM_MAX_LEN
+              value: {{ .Values.redis.streamMaxLen | int64 | quote }}
             - name: REDIS_USERNAME
               value: "pinglow-runner"
             - name: REDIS_PASSWORD
