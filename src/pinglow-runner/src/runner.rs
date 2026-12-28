@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use log::{debug, error, info, warn};
 use pinglow_common::{
     error::SerializeError,
-    redis::{ack_and_delete, redis_client},
+    redis::{ack_and_delete, publish_result, redis_client, stream_max_len_from_env},
 };
 use redis::AsyncConnectionConfig;
 use tokio::sync::Semaphore;
@@ -19,6 +19,7 @@ pub async fn run() -> anyhow::Result<()> {
     let redis_client = redis_client()?;
 
     let runner_config = get_config_from_env();
+    let stream_max_len = stream_max_len_from_env();
     let execution_slots = Arc::new(Semaphore::new(runner_config.max_concurrent_checks));
     info!(
         "Runner started with maximum {} concurrent checks",
@@ -105,13 +106,7 @@ pub async fn run() -> anyhow::Result<()> {
 
                     // Send back the result
                     debug!("Sending back the result");
-                    if let Err(e) = redis::cmd("XADD")
-                        .arg("pinglow:results")
-                        .arg("*")
-                        .arg("payload")
-                        .arg(payload)
-                        .query_async::<()>(&mut redis_conn)
-                        .await
+                    if let Err(e) = publish_result(&mut redis_conn, &payload, stream_max_len).await
                     {
                         error!("Error sending check result to redis: {e}");
                         return;

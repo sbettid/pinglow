@@ -45,6 +45,7 @@ pub async fn start_rocket(
     let gateway_state = AgentGatewayState {
         redis: auth_state.redis.clone(),
         next_target_index: Arc::new(AtomicUsize::new(0)),
+        stream_max_len: pinglow_config.redis_stream_max_len,
     };
     tokio::spawn(auth::watch_bindings(
         pinglow_config.clone(),
@@ -95,6 +96,7 @@ pub async fn start_rocket(
 struct AgentGatewayState {
     redis: RedisClient,
     next_target_index: Arc<AtomicUsize>,
+    stream_max_len: usize,
 }
 
 #[derive(Serialize)]
@@ -426,9 +428,15 @@ async fn agent_submit_result(
     };
     let serialized = serde_json::to_string(&result)
         .map_err(|error| status::Custom(Status::InternalServerError, error.to_string()))?;
-    let outcome = store_agent_result(&mut connection, &stream, job_id, serialized)
-        .await
-        .map_err(|error| status::Custom(Status::InternalServerError, error.to_string()))?;
+    let outcome = store_agent_result(
+        &mut connection,
+        &stream,
+        job_id,
+        serialized,
+        state.stream_max_len,
+    )
+    .await
+    .map_err(|error| status::Custom(Status::InternalServerError, error.to_string()))?;
     if outcome < 0 {
         return Err(status::Custom(
             Status::Conflict,
@@ -449,12 +457,13 @@ async fn store_agent_result(
     stream: &str,
     job_id: &str,
     serialized: String,
+    max_len: usize,
 ) -> Result<i32, redis::RedisError> {
     let script = r#"
         if redis.call('GET', KEYS[3]) then return 0 end
         local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[2], ARGV[2], 1)
         if #pending == 0 then return -1 end
-        local result_id = redis.call('XADD', KEYS[2], '*', 'payload', ARGV[3])
+        local result_id = redis.call('XADD', KEYS[2], 'MAXLEN', '~', ARGV[4], '*', 'payload', ARGV[3])
         redis.call('XACKDEL', KEYS[1], ARGV[1], 'IDS', 1, ARGV[2])
         redis.call('SET', KEYS[3], result_id, 'EX', 86400)
         return 1
@@ -468,6 +477,7 @@ async fn store_agent_result(
         .arg("agents")
         .arg(job_id)
         .arg(serialized)
+        .arg(max_len)
         .query_async(connection)
         .await
 }
@@ -1530,8 +1540,8 @@ mod tests {
             .await
             .unwrap();
 
-        let first = super::store_agent_result(&mut conn, stream, &id, "r".to_owned()).await;
-        let retry = super::store_agent_result(&mut conn, stream, &id, "r".to_owned()).await;
+        let first = super::store_agent_result(&mut conn, stream, &id, "r".to_owned(), 100).await;
+        let retry = super::store_agent_result(&mut conn, stream, &id, "r".to_owned(), 100).await;
 
         assert_eq!(first.unwrap(), 1);
         assert_eq!(retry.unwrap(), 0);

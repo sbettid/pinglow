@@ -21,6 +21,37 @@ fn redis_url(host: &str, username: Option<&str>, password: &str) -> String {
     }
 }
 
+pub const DEFAULT_STREAM_MAX_LEN: usize = 100_000;
+
+/// Approximate maximum number of entries in each stream, from REDIS_STREAM_MAX_LEN.
+pub fn stream_max_len_from_env() -> usize {
+    std::env::var("REDIS_STREAM_MAX_LEN")
+        .map(|value| {
+            value
+                .parse()
+                .expect("REDIS_STREAM_MAX_LEN must be a number")
+        })
+        .unwrap_or(DEFAULT_STREAM_MAX_LEN)
+}
+
+/// Appends a serialized check result to the capped results stream.
+pub async fn publish_result(
+    conn: &mut redis::aio::MultiplexedConnection,
+    payload: &str,
+    max_len: usize,
+) -> Result<(), RedisError> {
+    redis::cmd("XADD")
+        .arg("pinglow:results")
+        .arg("MAXLEN")
+        .arg("~")
+        .arg(max_len)
+        .arg("*")
+        .arg("payload")
+        .arg(payload)
+        .query_async(conn)
+        .await
+}
+
 pub fn check_stream_for_target(run_on: &str) -> Option<String> {
     if run_on == "cluster" {
         return Some("pinglow:checks".to_owned());
@@ -241,6 +272,31 @@ mod tests {
             .unwrap();
         assert_eq!(length, 0);
         assert!(pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn published_results_are_capped() {
+        let Ok(url) = std::env::var("REDIS_TEST_URL") else {
+            return;
+        };
+        let client = RedisClient::open(format!("{url}/4")).unwrap();
+        let mut conn = client.get_multiplexed_async_connection().await.unwrap();
+        redis::cmd("FLUSHDB")
+            .query_async::<()>(&mut conn)
+            .await
+            .unwrap();
+
+        for _ in 0..500 {
+            publish_result(&mut conn, "{}", 10).await.unwrap();
+        }
+
+        // "~" trims whole internal nodes (100 entries by default).
+        let length: usize = redis::cmd("XLEN")
+            .arg("pinglow:results")
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        assert!(length <= 110, "stream holds {length} entries");
     }
 
     #[test]
