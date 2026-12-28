@@ -1,7 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
 use log::{debug, error, info, warn};
-use pinglow_common::{error::SerializeError, redis::redis_client};
+use pinglow_common::{
+    error::SerializeError,
+    redis::{ack_and_delete, redis_client},
+};
 use redis::AsyncConnectionConfig;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -115,12 +118,8 @@ pub async fn run() -> anyhow::Result<()> {
                     }
 
                     // Ack only after the result is safely in the results stream.
-                    if let Err(e) = redis::cmd("XACK")
-                        .arg("pinglow:checks")
-                        .arg("workers")
-                        .arg(id)
-                        .query_async::<()>(&mut redis_conn)
-                        .await
+                    if let Err(e) =
+                        ack_and_delete(&mut redis_conn, "pinglow:checks", "workers", &id).await
                     {
                         error!("Error sending ack to redis for check: {e}");
                     }

@@ -37,6 +37,25 @@ pub fn check_stream_for_target(run_on: &str) -> Option<String> {
     Some(format!("pinglow:checks:agent:{target}"))
 }
 
+/// Acknowledges a processed stream entry and removes it from the stream
+/// (Redis 8.2+). Returns false if the entry was no longer there.
+pub async fn ack_and_delete(
+    conn: &mut redis::aio::MultiplexedConnection,
+    stream: &str,
+    group: &str,
+    id: &str,
+) -> Result<bool, RedisError> {
+    let replies: Vec<i64> = redis::cmd("XACKDEL")
+        .arg(stream)
+        .arg(group)
+        .arg("IDS")
+        .arg(1)
+        .arg(id)
+        .query_async(conn)
+        .await?;
+    Ok(replies.first() == Some(&1))
+}
+
 pub async fn init_streams(conn: &mut redis::aio::MultiplexedConnection) {
     // Tasks stream
     let _: Result<(), _> = redis::cmd("XGROUP")
@@ -181,6 +200,47 @@ mod tests {
             fields.get("payload").map(String::as_str),
             Some("serialized")
         );
+    }
+
+    #[tokio::test]
+    async fn ack_and_delete_removes_the_entry_and_its_pending_reference() {
+        let Ok(url) = std::env::var("REDIS_TEST_URL") else {
+            return;
+        };
+        let client = RedisClient::open(format!("{url}/3")).unwrap();
+        let mut conn = client.get_multiplexed_async_connection().await.unwrap();
+        redis::cmd("FLUSHDB")
+            .query_async::<()>(&mut conn)
+            .await
+            .unwrap();
+        init_streams(&mut conn).await;
+        let id: String = redis::cmd("XADD")
+            .arg(&["pinglow:checks", "*", "payload", "{}"])
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        redis::cmd("XREADGROUP")
+            .arg(&["GROUP", "workers", "w", "STREAMS", "pinglow:checks", ">"])
+            .query_async::<()>(&mut conn)
+            .await
+            .unwrap();
+
+        assert!(ack_and_delete(&mut conn, "pinglow:checks", "workers", &id)
+            .await
+            .unwrap());
+
+        let length: usize = redis::cmd("XLEN")
+            .arg("pinglow:checks")
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        let pending: Vec<redis::Value> = redis::cmd("XPENDING")
+            .arg(&["pinglow:checks", "workers", "-", "+", "10"])
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(length, 0);
+        assert!(pending.is_empty());
     }
 
     #[test]

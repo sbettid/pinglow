@@ -18,7 +18,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use kube::{Api, Client as KubeClient};
 use log::warn;
 use pinglow_common::{
-    redis::{check_stream_for_target, redis_client},
+    redis::{ack_and_delete, check_stream_for_target, redis_client},
     CheckResult, CheckResultStatus, PinglowCheck, ScriptLanguage,
 };
 use redis::{Client as RedisClient, Value as RedisValue};
@@ -266,18 +266,14 @@ async fn acknowledge_expired_agent_job(
     id: &str,
     target: &str,
 ) -> Result<(), Status> {
-    let acknowledged: usize = redis::cmd("XACK")
-        .arg(stream)
-        .arg("agents")
-        .arg(id)
-        .query_async(connection)
+    let acknowledged = ack_and_delete(connection, stream, "agents", id)
         .await
         .map_err(|error| {
             log::error!("Failed to discard expired job {id} for agent target {target}: {error}");
             Status::ServiceUnavailable
         })?;
 
-    if acknowledged == 0 {
+    if !acknowledged {
         log::debug!("Expired job {id} for agent target {target} was already acknowledged");
     } else {
         log::debug!("Discarded expired job {id} for agent target {target}");
@@ -388,6 +384,15 @@ async fn agent_submit_result(
         ));
     };
     let Some(entry) = entries.first() else {
+        // Completed jobs are deleted, so a retried submission only finds the marker.
+        let completed: bool = redis::cmd("EXISTS")
+            .arg(agent_result_key(&stream, job_id))
+            .query_async(&mut connection)
+            .await
+            .map_err(|error| status::Custom(Status::InternalServerError, error.to_string()))?;
+        if completed {
+            return Ok(());
+        }
         return Err(status::Custom(
             Status::NotFound,
             "Job does not exist".to_owned(),
@@ -421,26 +426,7 @@ async fn agent_submit_result(
     };
     let serialized = serde_json::to_string(&result)
         .map_err(|error| status::Custom(Status::InternalServerError, error.to_string()))?;
-    let script = r#"
-        if redis.call('GET', KEYS[3]) then return 0 end
-        local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[2], ARGV[2], 1)
-        if #pending == 0 then return -1 end
-        local result_id = redis.call('XADD', KEYS[2], '*', 'payload', ARGV[3])
-        redis.call('XACK', KEYS[1], ARGV[1], ARGV[2])
-        redis.call('SET', KEYS[3], result_id, 'EX', 86400)
-        return 1
-    "#;
-    let result_key = format!("pinglow:agent-result:{stream}:{job_id}");
-    let outcome: i32 = redis::cmd("EVAL")
-        .arg(script)
-        .arg(3)
-        .arg(&stream)
-        .arg("pinglow:results")
-        .arg(&result_key)
-        .arg("agents")
-        .arg(job_id)
-        .arg(serialized)
-        .query_async(&mut connection)
+    let outcome = store_agent_result(&mut connection, &stream, job_id, serialized)
         .await
         .map_err(|error| status::Custom(Status::InternalServerError, error.to_string()))?;
     if outcome < 0 {
@@ -450,6 +436,40 @@ async fn agent_submit_result(
         ));
     }
     Ok(())
+}
+
+fn agent_result_key(stream: &str, job_id: &str) -> String {
+    format!("pinglow:agent-result:{stream}:{job_id}")
+}
+
+/// Atomically publishes the result of a pending agent job and removes the job.
+/// Returns 1 if stored, 0 if it had already been stored, -1 if not pending.
+async fn store_agent_result(
+    connection: &mut redis::aio::MultiplexedConnection,
+    stream: &str,
+    job_id: &str,
+    serialized: String,
+) -> Result<i32, redis::RedisError> {
+    let script = r#"
+        if redis.call('GET', KEYS[3]) then return 0 end
+        local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[2], ARGV[2], 1)
+        if #pending == 0 then return -1 end
+        local result_id = redis.call('XADD', KEYS[2], '*', 'payload', ARGV[3])
+        redis.call('XACKDEL', KEYS[1], ARGV[1], 'IDS', 1, ARGV[2])
+        redis.call('SET', KEYS[3], result_id, 'EX', 86400)
+        return 1
+    "#;
+    redis::cmd("EVAL")
+        .arg(script)
+        .arg(3)
+        .arg(stream)
+        .arg("pinglow:results")
+        .arg(agent_result_key(stream, job_id))
+        .arg("agents")
+        .arg(job_id)
+        .arg(serialized)
+        .query_async(connection)
+        .await
 }
 
 fn resolve_agent_result_target(
@@ -1473,5 +1493,58 @@ mod tests {
         assert_ne!(viewer, operator);
         assert_ne!(operator, admin);
         assert_ne!(viewer, admin);
+    }
+
+    #[tokio::test]
+    async fn storing_an_agent_result_deletes_the_job_and_is_idempotent() {
+        let Ok(url) = std::env::var("REDIS_TEST_URL") else {
+            return;
+        };
+        let client = redis::Client::open(format!("{url}/2")).unwrap();
+        let mut conn = client.get_multiplexed_async_connection().await.unwrap();
+        let stream = "pinglow:checks:agent:result-test";
+        redis::cmd("DEL")
+            .arg(stream)
+            .arg("pinglow:results")
+            .query_async::<()>(&mut conn)
+            .await
+            .unwrap();
+        redis::cmd("XGROUP")
+            .arg(&["CREATE", stream, "agents", "0", "MKSTREAM"])
+            .query_async::<()>(&mut conn)
+            .await
+            .unwrap();
+        let id: String = redis::cmd("XADD")
+            .arg(&[stream, "*", "payload", "{}"])
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        redis::cmd("DEL")
+            .arg(super::agent_result_key(stream, &id))
+            .query_async::<()>(&mut conn)
+            .await
+            .unwrap();
+        redis::cmd("XREADGROUP")
+            .arg(&["GROUP", "agents", "a", "STREAMS", stream, ">"])
+            .query_async::<()>(&mut conn)
+            .await
+            .unwrap();
+
+        let first = super::store_agent_result(&mut conn, stream, &id, "r".to_owned()).await;
+        let retry = super::store_agent_result(&mut conn, stream, &id, "r".to_owned()).await;
+
+        assert_eq!(first.unwrap(), 1);
+        assert_eq!(retry.unwrap(), 0);
+        let jobs: usize = redis::cmd("XLEN")
+            .arg(stream)
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        let results: usize = redis::cmd("XLEN")
+            .arg("pinglow:results")
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!((jobs, results), (0, 1));
     }
 }
