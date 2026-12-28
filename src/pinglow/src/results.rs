@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::Error;
 use log::{debug, error};
-use pinglow_common::redis::parse_stream_payload;
+use pinglow_common::redis::{ack_and_delete, parse_stream_payload};
 use pinglow_common::CheckResult;
 use redis::Client as RedisClient;
 use redis::{aio::MultiplexedConnection, AsyncConnectionConfig};
@@ -41,13 +41,8 @@ pub async fn run(redis_client: RedisClient, postgres_client: Arc<Client>) -> Res
                         error!("Error processing check result: {e}");
                     }
 
-                    // Ack in redis
-                    redis::cmd("XACK")
-                        .arg("pinglow:results")
-                        .arg("controller")
-                        .arg(id)
-                        .query_async::<()>(&mut redis_conn)
-                        .await?;
+                    // Ack and remove from the stream
+                    ack_and_delete(&mut redis_conn, "pinglow:results", "controller", &id).await?;
                 },
                 Ok(None) => {
                     // No task, sleep a bit to avoid busy loop

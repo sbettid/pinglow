@@ -16,7 +16,7 @@ spec:
     spec:
       initContainers:
         - name: configure-acl
-          image: redis:8-alpine
+          image: redis:8.12-alpine
           command: ["/bin/sh", "-ec"]
           args:
             - |
@@ -30,7 +30,7 @@ spec:
               {
                 printf 'user default off\n'
                 printf 'user pinglow-controller on #%s ~* +@all\n' "$controller_password_hash"
-                printf 'user pinglow-runner on #%s +client|setinfo +ping (~pinglow:checks +xreadgroup +xautoclaim +xack +xpending) (~pinglow:results +xadd)\n' "$runner_password_hash"
+                printf 'user pinglow-runner on #%s +client|setinfo +ping (~pinglow:checks +xreadgroup +xautoclaim +xackdel +xpending) (~pinglow:results +xadd) (~pinglow:script:* +get) (~pinglow:stream-format +exists)\n' "$runner_password_hash"
               } > /acl/users.acl
               chmod 0444 /acl/users.acl
           securityContext:
@@ -56,7 +56,7 @@ spec:
               mountPath: /acl
       containers:
         - name: redis
-          image: redis:8-alpine
+          image: redis:8.12-alpine
           args:
             - "--aclfile"
             - "/etc/redis/users.acl"
@@ -71,12 +71,7 @@ spec:
               mountPath: /etc/redis
               readOnly: true
           resources:
-            requests:
-              cpu: "100m"
-              memory: "128Mi"
-            limits:
-              cpu: "500m"
-              memory: "512Mi"
+            {{- toYaml .Values.redis.resources | nindent 12 }}
       volumes:
         - name: redis-acl
           emptyDir: {}

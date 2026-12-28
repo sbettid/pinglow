@@ -59,6 +59,8 @@ spec:
              {{- end }}
              - name: REDIS_HOST
                value: "redis"
+             - name: REDIS_STREAM_MAX_LEN
+               value: {{ .Values.redis.streamMaxLen | int64 | quote }}
              - name: REDIS_USERNAME
                value: "pinglow-controller"
              - name: NAMESPACE

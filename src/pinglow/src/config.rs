@@ -1,3 +1,4 @@
+use pinglow_common::redis::stream_max_len_from_env;
 use std::env;
 
 #[derive(Debug, Clone)]
@@ -68,9 +69,7 @@ pub fn get_config_from_env() -> PinglowConfig {
         db_user_password: env::var("DB_USER_PASSWORD")
             .expect("The variable DB_USER_PASSWORD must be set"),
         redis_password: env::var("REDIS_PASSWORD").expect("Redis password must be set"),
-        redis_stream_max_len: env::var("REDIS_STREAM_MAX_LEN")
-            .map(|value| value.parse::<usize>().expect("REDIS_STREAM_MAX_LEN must be a number"))
-            .unwrap_or(100000),
+        redis_stream_max_len: stream_max_len_from_env(),
         db_retention_check_results: env::var("DB_RETENTION_CHECK_RESULTS").unwrap_or("7 days".to_string()),
         db_retention_perf_data: env::var("DB_RETENTION_PERF_DATA").unwrap_or("7 days".to_string()),
         oidc: match (env::var("OIDC_ISSUER_URL"), env::var("OIDC_CLIENT_ID"), env::var("OIDC_CLIENT_SECRET"), env::var("OIDC_REDIRECT_URL")) {

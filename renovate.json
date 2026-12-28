@@ -12,6 +12,11 @@
   "reviewers": [
     "sbettid"
   ],
+  "kubernetes": {
+    "managerFilePatterns": [
+      "/charts/.+\\.ya?ml$/"
+    ]
+  },
   "packageRules": [
     {
       "matchManagers": [
