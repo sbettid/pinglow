@@ -61,13 +61,14 @@ pub async fn fetch_task(
 }
 
 fn parse_autoclaim_payload(value: Value) -> Result<Option<(String, PinglowCheck)>, Error> {
-    let Value::Array(mut response) = value else {
+    let Value::Array(response) = value else {
         return Err(anyhow::anyhow!("Invalid XAUTOCLAIM response"));
     };
 
-    // XAUTOCLAIM returns [next_start_id, [[id, fields]]].
+    // XAUTOCLAIM returns [next_start_id, [[id, fields]], [deleted_ids]].
     let entries = response
-        .pop()
+        .into_iter()
+        .nth(1)
         .ok_or_else(|| anyhow::anyhow!("Missing entries in XAUTOCLAIM response"))?;
     let Value::Array(mut entries) = entries else {
         return Err(anyhow::anyhow!("Invalid entries in XAUTOCLAIM response"));
@@ -140,6 +141,7 @@ mod tests {
                 bulk("1712345678901-0"),
                 Value::Array(vec![bulk("payload"), bulk(&payload)]),
             ])]),
+            Value::Array(vec![]),
         ]);
 
         let (id, check) = parse_autoclaim_payload(value).unwrap().unwrap();
@@ -151,7 +153,11 @@ mod tests {
 
     #[test]
     fn returns_none_when_autoclaim_contains_no_entries() {
-        let value = Value::Array(vec![bulk("0-0"), Value::Array(vec![])]);
+        let value = Value::Array(vec![
+            bulk("0-0"),
+            Value::Array(vec![]),
+            Value::Array(vec![]),
+        ]);
 
         assert!(parse_autoclaim_payload(value).unwrap().is_none());
     }
@@ -164,6 +170,7 @@ mod tests {
                 bulk("1712345678901-0"),
                 Value::Array(vec![bulk("other-field"), bulk("value")]),
             ])]),
+            Value::Array(vec![]),
         ]);
 
         let error = parse_autoclaim_payload(value).unwrap_err();
@@ -179,8 +186,52 @@ mod tests {
                 bulk("1712345678901-0"),
                 Value::Array(vec![bulk("payload"), bulk("{}")]),
             ])]),
+            Value::Array(vec![]),
         ]);
 
         assert!(parse_autoclaim_payload(value).is_err());
+    }
+
+    #[tokio::test]
+    async fn recovers_a_task_left_pending_by_another_runner() {
+        // Needs a disposable Redis, for example redis://127.0.0.1:6379
+        let Ok(url) = std::env::var("REDIS_TEST_URL") else {
+            return;
+        };
+        let client = redis::Client::open(format!("{url}/1")).unwrap();
+        let mut conn = client.get_multiplexed_async_connection().await.unwrap();
+        redis::cmd("FLUSHDB")
+            .query_async::<()>(&mut conn)
+            .await
+            .unwrap();
+        pinglow_common::redis::init_streams(&mut conn).await;
+        let id: String = redis::cmd("XADD")
+            .arg("pinglow:checks")
+            .arg("*")
+            .arg("payload")
+            .arg(check_payload())
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        redis::cmd("XREADGROUP")
+            .arg(&[
+                "GROUP",
+                "workers",
+                "dead-runner",
+                "STREAMS",
+                "pinglow:checks",
+                ">",
+            ])
+            .query_async::<()>(&mut conn)
+            .await
+            .unwrap();
+
+        let (claimed_id, check) = fetch_task(&mut conn, "new-runner", 0)
+            .await
+            .unwrap()
+            .expect("the pending task should be recovered");
+
+        assert_eq!(claimed_id, id);
+        assert_eq!(check.check_name, "check-a");
     }
 }
