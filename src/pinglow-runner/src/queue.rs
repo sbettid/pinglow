@@ -115,6 +115,7 @@ mod tests {
         serde_json::to_string(&PinglowCheck {
             passive: false,
             script: None,
+            script_ref: None,
             collector: None,
             interval: Some(60),
             check_name: "check-a".to_owned(),

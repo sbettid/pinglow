@@ -368,6 +368,9 @@ pub struct Secret {
 pub struct PinglowCheck {
     pub passive: bool,
     pub script: Option<ScriptSpec>,
+    /// Name of the Script; queued jobs carry this instead of `script`.
+    #[serde(default)]
+    pub script_ref: Option<String>,
     #[serde(default)]
     pub collector: Option<BuiltinCollector>,
     pub interval: Option<u64>,
@@ -559,6 +562,7 @@ mod tests {
         let check1 = PinglowCheck {
             passive: true,
             script: None,
+            script_ref: None,
             collector: None,
             interval: Some(300),
             check_name: "check1".to_string(),
@@ -577,6 +581,7 @@ mod tests {
         let check2 = PinglowCheck {
             passive: true,
             script: None,
+            script_ref: None,
             collector: None,
             interval: Some(300),
             check_name: "check2".to_string(),
@@ -614,6 +619,7 @@ mod tests {
         let check1 = PinglowCheck {
             passive: true,
             script: None,
+            script_ref: None,
             collector: None,
             interval: Some(300),
             check_name: "check1".to_string(),
@@ -632,6 +638,7 @@ mod tests {
         let check2 = PinglowCheck {
             passive: true,
             script: None,
+            script_ref: None,
             collector: None,
             interval: Some(300),
             check_name: "check2".to_string(),

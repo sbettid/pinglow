@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use redis::{Client as RedisClient, RedisError, Value};
 
+use crate::PinglowCheck;
+
 pub fn redis_client() -> Result<RedisClient, RedisError> {
     let host = std::env::var("REDIS_HOST").expect("REDIS_HOST must be set");
     let password = std::env::var("REDIS_PASSWORD").expect("REDIS_PASSWORD must be set");
@@ -50,6 +52,37 @@ pub async fn publish_result(
         .arg(payload)
         .query_async(conn)
         .await
+}
+
+pub const SCRIPT_KEY_PREFIX: &str = "pinglow:script:";
+
+pub fn script_key(name: &str) -> String {
+    format!("{SCRIPT_KEY_PREFIX}{name}")
+}
+
+/// Loads the script referenced by a queued check. If Redis does not have it,
+/// the check is left without a script and execution reports an error.
+/// Jobs queued before the upgrade embed their script and are left untouched.
+pub async fn resolve_script(
+    conn: &mut redis::aio::MultiplexedConnection,
+    check: &mut PinglowCheck,
+) -> Result<(), RedisError> {
+    if check.script.is_some() {
+        return Ok(());
+    }
+    let Some(name) = &check.script_ref else {
+        return Ok(());
+    };
+    let stored: Option<String> = redis::cmd("GET")
+        .arg(script_key(name))
+        .query_async(conn)
+        .await?;
+    check.script = stored.and_then(|script| {
+        serde_json::from_str(&script)
+            .map_err(|e| log::error!("Invalid script '{name}' in Redis: {e}"))
+            .ok()
+    });
+    Ok(())
 }
 
 pub fn check_stream_for_target(run_on: &str) -> Option<String> {

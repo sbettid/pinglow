@@ -51,6 +51,10 @@ pub async fn execute_check(check: PinglowCheck, config: &ExecutorConfig) -> Chec
                 execute_script(&check_name, script, check.secrets, config).await
             }
             (None, Some(collector)) => execute_collector(collector).await,
+            (None, None) if check.script_ref.is_some() => bail!(
+                "Script '{}' is not available",
+                check.script_ref.unwrap_or_default()
+            ),
             _ => bail!("A check must contain exactly one script or built-in collector"),
         }
     })
@@ -1092,6 +1096,7 @@ mod tests {
         let check = PinglowCheck {
             passive: false,
             script: None,
+            script_ref: None,
             collector: Some(BuiltinCollector::Memory {
                 warning_percent: 80.0,
                 critical_percent: 90.0,
@@ -1123,5 +1128,26 @@ mod tests {
         assert_ne!(result.status, CheckResultStatus::Pending);
         assert!(result.output.contains("|memory_used_pct="));
         assert!(result.output.contains("memory_available_gib="));
+    }
+
+    #[tokio::test]
+    async fn missing_referenced_script_is_reported_by_name() {
+        let check = serde_json::from_value(serde_json::json!({
+            "passive": false,
+            "check_name": "c",
+            "script_ref": "gone",
+            "telegram_channels": []
+        }))
+        .unwrap();
+        let config = ExecutorConfig {
+            base_path: "/unused".to_owned(),
+            drop_privileges: false,
+            timeout: Duration::from_secs(5),
+        };
+
+        let result = execute_check(check, &config).await;
+
+        assert_eq!(result.status, CheckResultStatus::CheckError);
+        assert_eq!(result.output, "Script 'gone' is not available");
     }
 }

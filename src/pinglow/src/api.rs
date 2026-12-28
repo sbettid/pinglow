@@ -18,7 +18,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use kube::{Api, Client as KubeClient};
 use log::warn;
 use pinglow_common::{
-    redis::{ack_and_delete, check_stream_for_target, redis_client},
+    redis::{ack_and_delete, check_stream_for_target, redis_client, resolve_script},
     CheckResult, CheckResultStatus, PinglowCheck, ScriptLanguage,
 };
 use redis::{Client as RedisClient, Value as RedisValue};
@@ -188,7 +188,7 @@ async fn agent_next_job(
             };
 
             if let Some(job) = parse_agent_job(&id, fields, target)? {
-                return Ok(Json(job));
+                return with_script(&mut connection, job).await;
             }
 
             acknowledge_expired_agent_job(&mut connection, stream, &id, target).await?;
@@ -222,7 +222,7 @@ async fn agent_next_job(
                 let (id, fields) = pinglow_common::redis::parse_stream_payload(value)
                     .ok_or(Status::InternalServerError)?;
                 if let Some(job) = parse_agent_job(&id, fields, target)? {
-                    return Ok(Json(job));
+                    return with_script(&mut connection, job).await;
                 }
 
                 acknowledge_expired_agent_job(&mut connection, stream, &id, target).await?;
@@ -235,6 +235,20 @@ async fn agent_next_job(
         }
         sleep(Duration::from_millis(200)).await;
     }
+}
+
+/// Agents have no Redis access, so the script is sent along with the job.
+async fn with_script(
+    connection: &mut redis::aio::MultiplexedConnection,
+    mut job: AgentJob,
+) -> Result<Json<AgentJob>, Status> {
+    resolve_script(connection, &mut job.check)
+        .await
+        .map_err(|error| {
+            log::error!("Failed to load the script of job {}: {error}", job.id);
+            Status::ServiceUnavailable
+        })?;
+    Ok(Json(job))
 }
 
 fn parse_agent_job(
@@ -1237,6 +1251,7 @@ mod tests {
         let check = PinglowCheck {
             passive: false,
             script: None,
+            script_ref: None,
             collector: None,
             interval: Some(60),
             check_name: "test-check".to_owned(),
@@ -1286,6 +1301,7 @@ mod tests {
         Arc::new(PinglowCheck {
             passive: true,
             script: None,
+            script_ref: None,
             collector: None,
             interval: None,
             check_name: check_name.to_owned(),
@@ -1335,6 +1351,7 @@ mod tests {
         let check = PinglowCheck {
             passive: true,
             script: None,
+            script_ref: None,
             collector: None,
             interval: Some(300),
             check_name: "test-check".to_string(),
@@ -1363,6 +1380,7 @@ mod tests {
         let check = PinglowCheck {
             passive: false,
             script: None,
+            script_ref: None,
             collector: None,
             interval: Some(60),
             check_name: "active-check".to_string(),

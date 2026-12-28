@@ -3,7 +3,9 @@ use std::{sync::Arc, time::Duration};
 use log::{debug, error, info, warn};
 use pinglow_common::{
     error::SerializeError,
-    redis::{ack_and_delete, publish_result, redis_client, stream_max_len_from_env},
+    redis::{
+        ack_and_delete, publish_result, redis_client, resolve_script, stream_max_len_from_env,
+    },
 };
 use redis::AsyncConnectionConfig;
 use tokio::sync::Semaphore;
@@ -75,14 +77,11 @@ pub async fn run() -> anyhow::Result<()> {
         )
         .await
         {
-            Ok(Some((id, check))) => {
+            Ok(Some((id, mut check))) => {
                 debug!("Received check to execute");
                 let redis_client = redis_client.clone();
                 tokio::spawn(async move {
                     let _execution_permit = execution_permit;
-                    // Execute check
-                    let result = execute_check(check, &executor_config).await;
-
                     let mut redis_conn = match redis_client
                         .get_multiplexed_async_connection_with_config(&connection_config)
                         .await
@@ -93,6 +92,15 @@ pub async fn run() -> anyhow::Result<()> {
                             return;
                         }
                     };
+
+                    // On error the job stays pending and is claimed again later
+                    if let Err(e) = resolve_script(&mut redis_conn, &mut check).await {
+                        error!("Error loading the script from redis: {e}");
+                        return;
+                    }
+
+                    // Execute check
+                    let result = execute_check(check, &executor_config).await;
 
                     let payload = match serde_json::to_string(&result).map_err(|e| {
                         SerializeError::SerializationError(format!("Error serializing check: {e}"))
