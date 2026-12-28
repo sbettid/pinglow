@@ -249,6 +249,30 @@ pub async fn process_check_result(
     Ok(())
 }
 
+fn status_emoji(status: &CheckResultStatus) -> &'static str {
+    match status {
+        CheckResultStatus::Ok => "🟢",
+        CheckResultStatus::Warning => "🟡",
+        CheckResultStatus::Critical => "🔴",
+        CheckResultStatus::CheckError => "🟣",
+        CheckResultStatus::Pending | CheckResultStatus::Stale => "⚪",
+    }
+}
+
+fn notification_message(
+    check_name: &str,
+    status: &CheckResultStatus,
+    output: &str,
+    date: &str,
+) -> String {
+    format!(
+        "<b>{}</b> {} {status:?}\n<pre>{}</pre>\n{date}",
+        encode_safe(check_name),
+        status_emoji(status),
+        encode_safe(output),
+    )
+}
+
 pub(crate) async fn send_check_notification(
     result: &CheckResult,
     image_jpg_base64: Option<&str>,
@@ -267,7 +291,12 @@ pub(crate) async fn send_check_notification(
             .unwrap_or_else(Utc::now)
             .with_timezone(&Local);
 
-        let message = format!("<b>Date</b>: {0}\n<b>Check name</b>: {1} \n<b>Status</b>: {2:?}\n<b>Output</b>\n<pre>{3}</pre>", timestamp_local.format("%Y-%m-%d %H:%M:%S %Z"), result.check_name, result.status, encode_safe(&result.get_output()));
+        let message = notification_message(
+            &result.check_name,
+            &result.status,
+            &result.get_output(),
+            &timestamp_local.format("%Y-%m-%d %H:%M:%S %Z").to_string(),
+        );
 
         let decoded_image: Option<Vec<u8>> = image_jpg_base64
             .map(|img| general_purpose::STANDARD.decode(img))
@@ -319,8 +348,22 @@ pub(crate) async fn send_check_notification(
 
 #[cfg(test)]
 mod tests {
-    use super::notification_mute_state;
+    use super::{notification_message, notification_mute_state};
     use chrono::{Duration, Utc};
+    use pinglow_common::CheckResultStatus;
+
+    #[test]
+    fn notification_message_starts_with_name_and_colored_status() {
+        assert_eq!(
+            notification_message(
+                "disk-usage",
+                &CheckResultStatus::Critical,
+                "usage > 90%",
+                "2026-01-01 12:00:00 +00:00",
+            ),
+            "<b>disk-usage</b> 🔴 Critical\n<pre>usage &gt; 90%</pre>\n2026-01-01 12:00:00 +00:00"
+        );
+    }
 
     #[test]
     fn notification_mute_state_respects_expiration() {
