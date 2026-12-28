@@ -21,7 +21,7 @@ fn redis_url(host: &str, username: Option<&str>, password: &str) -> String {
     }
 }
 
-pub const DEFAULT_STREAM_MAX_LEN: usize = 100_000;
+pub const DEFAULT_STREAM_MAX_LEN: usize = 10_000;
 
 /// Approximate maximum number of entries in each stream, from REDIS_STREAM_MAX_LEN.
 pub fn stream_max_len_from_env() -> usize {

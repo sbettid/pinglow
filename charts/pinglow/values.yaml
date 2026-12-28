@@ -6,6 +6,15 @@ redis:
   persistence:
     enabled: true
     size: 1Gi
+  # Approximate maximum number of entries kept in each Redis stream
+  streamMaxLen: 10000
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
 
 # Pinglow controller configuration
 pinglow:

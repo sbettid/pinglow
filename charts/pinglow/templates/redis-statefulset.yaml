@@ -71,12 +71,7 @@ spec:
               mountPath: /etc/redis
               readOnly: true
           resources:
-            requests:
-              cpu: "100m"
-              memory: "128Mi"
-            limits:
-              cpu: "500m"
-              memory: "512Mi"
+            {{- toYaml .Values.redis.resources | nindent 12 }}
       volumes:
         - name: redis-acl
           emptyDir: {}
