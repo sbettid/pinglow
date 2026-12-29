@@ -46,6 +46,8 @@ struct AgentJob {
 struct AgentEnrollment {
     api_key: String,
     allowed_checks: Vec<String>,
+    #[serde(default)]
+    collector_only_checks: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -95,12 +97,14 @@ async fn main() -> Result<()> {
         .timeout(Duration::from_secs(45))
         .build()?;
     let base_url = config.controller_url.trim_end_matches('/');
+    let mut collector_only_checks = Vec::new();
     let (mut api_key, mut allowed_checks) = if let Some(token_file) = &config.kube_token_file {
         let node_name = config
             .node_name
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("nodeName is required for Kubernetes enrollment"))?;
         let enrollment = enroll(&client, base_url, token_file, node_name).await?;
+        collector_only_checks = enrollment.collector_only_checks;
         (enrollment.api_key, enrollment.allowed_checks)
     } else {
         let api_key_file = config
@@ -139,6 +143,7 @@ async fn main() -> Result<()> {
                     Ok(enrollment) => {
                         api_key = enrollment.api_key;
                         allowed_checks = enrollment.allowed_checks;
+                        collector_only_checks = enrollment.collector_only_checks;
                     }
                     Err(error) => warn!("Could not renew agent credentials: {error:#}"),
                 }
@@ -177,6 +182,7 @@ async fn main() -> Result<()> {
                     Ok(enrollment) => {
                         api_key = enrollment.api_key;
                         allowed_checks = enrollment.allowed_checks;
+                        collector_only_checks = enrollment.collector_only_checks;
                     }
                     Err(error) => warn!("Could not refresh allowed checks: {error}"),
                 }
@@ -204,6 +210,14 @@ async fn main() -> Result<()> {
                 target: target.clone(),
                 check_name,
                 output: "Check is not present in the local agent allowlist".to_owned(),
+                status: CheckResultStatus::CheckError,
+                timestamp: Utc::now(),
+            }
+        } else if job.check.script.is_some() && collector_only_checks.contains(&check_name) {
+            AgentResult {
+                target: target.clone(),
+                check_name,
+                output: "This node check may only use a built-in collector".to_owned(),
                 status: CheckResultStatus::CheckError,
                 timestamp: Utc::now(),
             }
@@ -236,6 +250,7 @@ async fn main() -> Result<()> {
                     if enrollment.api_key != api_key {
                         api_key = enrollment.api_key;
                         allowed_checks = enrollment.allowed_checks;
+                        collector_only_checks = enrollment.collector_only_checks;
                         submitted = submit_result(&client, &submit_url, &api_key, &result).await;
                     }
                 }

@@ -322,6 +322,8 @@ pub struct AgentEnrollmentRequest {
 pub struct AgentEnrollmentResponse {
     api_key: String,
     allowed_checks: Vec<String>,
+    /// Allowed only because of the node monitoring label, so never run as scripts.
+    collector_only_checks: Vec<String>,
 }
 
 fn review_accepts_audience(status: Option<&TokenReviewStatus>, expected: &str) -> bool {
@@ -460,6 +462,7 @@ pub async fn agent_enroll(
 
     let checks_api: Api<Check> = Api::namespaced(client.clone(), &config.target_namespace);
     let mut allowed_checks = Vec::new();
+    let mut collector_only_checks = Vec::new();
     let additional_allowed = config
         .node_monitoring_checks
         .iter()
@@ -483,6 +486,9 @@ pub async fn agent_enroll(
         if (targets_node || targets_cluster)
             && (additional_allowed.contains(name.as_str()) || is_node_check)
         {
+            if !additional_allowed.contains(name.as_str()) {
+                collector_only_checks.push(name.clone());
+            }
             allowed_checks.push(name);
         }
     }
@@ -491,6 +497,7 @@ pub async fn agent_enroll(
     Ok(Json(AgentEnrollmentResponse {
         api_key,
         allowed_checks,
+        collector_only_checks,
     }))
 }
 
