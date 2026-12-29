@@ -235,3 +235,13 @@ query the Kubernetes API. If you publish the controller through an ingress or
 gateway, block this path there (`/agent/enroll`, including any prefix your proxy
 adds) and keep `nodeMonitoring.controllerUrl` pointing at an internal address.
 The chart does not create an ingress, so it cannot enforce this for you.
+
+## Controller certificates from a private CA
+
+Set `extraCaCertFile` in the agent configuration to a PEM file holding the CA
+certificate. It is trusted in addition to the system store, for connections to the
+controller only, and must be readable by the agent's user:
+
+```yaml
+extraCaCertFile: /etc/pinglow-agent/ca.crt
+```

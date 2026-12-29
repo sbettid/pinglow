@@ -87,8 +87,8 @@ nodeMonitoring:
   # a) controllerUrl: the HTTPS address of your TLS endpoint in front of the
   #    controller Service (ingress or gateway), as seen from the agent pods,
   #    for example https://pinglow.example.com. Do not add /agent: the agent
-  #    appends it. The certificate must be trusted by the agent image's system
-  #    CA store; the chart has no option for a private CA.
+  #    appends it. If a private CA signed the certificate, also set
+  #    extraCAConfigMap below.
   # b) allowInsecureHttp: true with controllerUrl empty: agents use the
   #    in-cluster Service (http://<release>.<namespace>.svc). Tokens, API keys and
   #    check secrets then cross the cluster network unencrypted, unless something
@@ -97,6 +97,9 @@ nodeMonitoring:
   # allowInsecureHttp is also required if controllerUrl itself starts with http://.
   controllerUrl: ""
   allowInsecureHttp: false
+  # ConfigMap with a ca.crt key, trusted by node agents in addition to the system
+  # store. It must be in the agent namespace.
+  extraCAConfigMap: ""
 
   # Namespace the chart creates for the per-node API keys. It must not exist
   # already, and must differ from the release namespace.

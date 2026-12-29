@@ -33,6 +33,9 @@ data:
     checksBasePath: /var/lib/pinglow-agent/checks
     executionTimeoutSeconds: 120
     dropPrivileges: true
+    {{- if .Values.nodeMonitoring.extraCAConfigMap }}
+    extraCaCertFile: /custom-ca/ca.crt
+    {{- end }}
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -96,6 +99,11 @@ spec:
             - name: config
               mountPath: /etc/pinglow-agent
               readOnly: true
+            {{- if .Values.nodeMonitoring.extraCAConfigMap }}
+            - name: custom-ca
+              mountPath: /custom-ca
+              readOnly: true
+            {{- end }}
             - name: enrollment-token
               mountPath: /var/run/secrets/pinglow/tokens
               readOnly: true
@@ -112,6 +120,11 @@ spec:
         - name: config
           configMap:
             name: pinglow-node-agent
+        {{- if .Values.nodeMonitoring.extraCAConfigMap }}
+        - name: custom-ca
+          configMap:
+            name: {{ .Values.nodeMonitoring.extraCAConfigMap }}
+        {{- end }}
         - name: enrollment-token
           projected:
             # Readable by the agent only, never by Checks.

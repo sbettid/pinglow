@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AgentConfig {
+    /// PEM certificate of a private CA, trusted in addition to the system store.
+    #[serde(default)]
+    extra_ca_cert_file: Option<PathBuf>,
     agent_id: String,
     controller_url: String,
     api_key_file: Option<PathBuf>,
@@ -93,9 +96,7 @@ async fn main() -> Result<()> {
         &config.checks_base_path.to_string_lossy(),
         config.drop_privileges,
     )?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(45))
-        .build()?;
+    let client = build_client(config.extra_ca_cert_file.as_deref())?;
     let base_url = config.controller_url.trim_end_matches('/');
     let mut collector_only_checks = Vec::new();
     let (mut api_key, mut allowed_checks) = if let Some(token_file) = &config.kube_token_file {
@@ -328,6 +329,21 @@ fn validate_config(config: &AgentConfig) -> Result<()> {
     Ok(())
 }
 
+fn build_client(extra_ca_cert_file: Option<&std::path::Path>) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(45));
+    if let Some(path) = extra_ca_cert_file {
+        let pem = fs::read(path)
+            .with_context(|| format!("reading extraCaCertFile {}", path.display()))?;
+        let certificates = reqwest::Certificate::from_pem_bundle(&pem)
+            .with_context(|| format!("parsing extraCaCertFile {}", path.display()))?;
+        if certificates.is_empty() {
+            bail!("extraCaCertFile {} contains no certificate", path.display());
+        }
+        builder = builder.tls_certs_merge(certificates);
+    }
+    Ok(builder.build()?)
+}
+
 async fn enroll(
     client: &reqwest::Client,
     base_url: &str,
@@ -356,6 +372,7 @@ mod tests {
 
     fn config(controller_url: &str, drop_privileges: bool) -> AgentConfig {
         AgentConfig {
+            extra_ca_cert_file: None,
             agent_id: "nas".to_owned(),
             controller_url: controller_url.to_owned(),
             api_key_file: Some("/tmp/api-key".into()),

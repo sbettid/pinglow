@@ -53,6 +53,7 @@ ServiceAccount tokens or node pods can use pre-generated API credentials.
 | `nodeMonitoring.enabled` | `false` | Deploys the node agents and creates the node checks. |
 | `nodeMonitoring.controllerUrl` | `""` | Base URL node agents use to reach the controller. See [Controller URL](#controller-url). |
 | `nodeMonitoring.allowInsecureHttp` | `false` | Allows plain HTTP. Required when `controllerUrl` is empty or starts with `http://`. |
+| `nodeMonitoring.extraCAConfigMap` | `""` | ConfigMap in the agent namespace with a `ca.crt` key, trusted by node agents when contacting the controller. |
 | `nodeMonitoring.credentialsNamespace` | `pinglow-node-credentials` | Namespace the chart creates for per-node API keys. It must not exist already, and must differ from the release namespace. |
 | `nodeMonitoring.agentNamespace` | release namespace | Namespace of the agent DaemonSet. A different one must already exist. |
 | `nodeMonitoring.image.repository` | `ghcr.io/sbettid/pinglow-agent` | Node agent image repository. |
@@ -73,8 +74,15 @@ Either set `controllerUrl` to an HTTPS endpoint that you provide in front of the
 controller Service (the chart creates no ingress), or leave it empty and set
 `allowInsecureHttp: true` to use the in-cluster Service over plain HTTP. In that
 case tokens, API keys and check secrets are unencrypted on the cluster network
-unless something else, such as a service mesh, encrypts it. The certificate of an
-HTTPS endpoint must be trusted by the agent image's system CA store.
+unless something else, such as a service mesh, encrypts it. If a private CA
+signed the endpoint's certificate, put the CA certificate in a ConfigMap in the
+agent namespace and set `nodeMonitoring.extraCAConfigMap`:
+
+```bash
+kubectl create configmap pinglow-agent-ca -n <agent-namespace> --from-file=ca.crt=./my-ca.crt
+```
+
+Agents read it at startup, so restart the DaemonSet after replacing it.
 
 ### Checks you write yourself
 
