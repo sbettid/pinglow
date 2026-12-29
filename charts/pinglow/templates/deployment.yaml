@@ -77,11 +77,11 @@ spec:
              - name: NODE_AGENT_NAMESPACE
                value: {{ default .Release.Namespace .Values.nodeMonitoring.agentNamespace | quote }}
              - name: NODE_AGENT_SERVICE_ACCOUNT
-               value: {{ .Values.nodeMonitoring.agentServiceAccount | quote }}
+               value: "pinglow-node-agent"
              - name: NODE_AGENT_DAEMONSET
-               value: {{ .Values.nodeMonitoring.agentDaemonSet | quote }}
+               value: "pinglow-node-agent"
              - name: NODE_ENROLLMENT_AUDIENCE
-               value: {{ .Values.nodeMonitoring.enrollmentAudience | quote }}
+               value: "pinglow-node-agent"
              - name: NODE_MONITORING_COLLECTORS
                value: {{ .Values.nodeMonitoring.collectors | toJson | quote }}
              - name: NODE_KEY_TTL_HOURS

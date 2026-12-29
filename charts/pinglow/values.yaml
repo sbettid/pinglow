@@ -81,10 +81,7 @@ runner:
 nodeMonitoring:
   enabled: false
   credentialsNamespace: pinglow-node-credentials
-  enrollmentAudience: pinglow-node-agent
   agentNamespace: "" # defaults to the release namespace
-  agentServiceAccount: pinglow-node-agent
-  agentDaemonSet: pinglow-node-agent
   allowInsecureHttp: false
   image:
     repository: ghcr.io/sbettid/pinglow-agent

@@ -10,13 +10,13 @@
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ .Values.nodeMonitoring.agentServiceAccount | quote }}
+  name: "pinglow-node-agent"
   namespace: {{ $agentNamespace }}
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ .Values.nodeMonitoring.agentDaemonSet }}
+  name: pinglow-node-agent
   namespace: {{ $agentNamespace }}
 data:
   agent.yaml: |
@@ -30,7 +30,7 @@ data:
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: {{ .Values.nodeMonitoring.agentDaemonSet }}
+  name: pinglow-node-agent
   namespace: {{ $agentNamespace }}
 spec:
   selector:
@@ -43,7 +43,7 @@ spec:
         app.kubernetes.io/name: pinglow-node-agent
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
-      serviceAccountName: {{ .Values.nodeMonitoring.agentServiceAccount }}
+      serviceAccountName: pinglow-node-agent
       hostPID: false
       hostNetwork: false
       # The agent only uses the projected enrollment token.
@@ -104,7 +104,7 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: {{ .Values.nodeMonitoring.agentDaemonSet }}
+            name: pinglow-node-agent
         - name: enrollment-token
           projected:
             # Readable by the agent only, never by Checks.
@@ -113,7 +113,7 @@ spec:
               - serviceAccountToken:
                   path: agent
                   expirationSeconds: 3600
-                  audience: {{ .Values.nodeMonitoring.enrollmentAudience | quote }}
+                  audience: "pinglow-node-agent"
         - name: checks
           emptyDir: {}
         {{- range $index, $path := $diskPaths }}
