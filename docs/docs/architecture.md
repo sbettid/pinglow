@@ -4,20 +4,41 @@ sidebar_position: 2
 
 # Architecture
 
-Pinglow follows a controller-workers architecture, with the following roles:
-
-- Pinglow: loads Checks and Scripts from Kubernetes, schedules them to the cluster runner or a selected remote agent, and processes results.
-- Pinglow runner(s): poll the cluster Redis stream and execute scripts or built-in collectors. Results are published to a separate Redis stream. Jobs reference their Script by name; the controller keeps one copy of each Script in Redis.
-- Pinglow agent(s): connect outbound to the controller over HTTPS long-polling, execute only Checks assigned to their target and locally allowlisted, then submit results to the controller.
-- Redis: used in the indirect communication between the controller and the runners, both for scheduling check execution and for sending back the results.
-- TimescaleDB: used to store permanently the check results and possibly related performance data. 
-
-The agent gateway is part of the controller API and accesses Redis internally. The chart provides a `ClusterIP` service for the gateway but does not create an Ingress, LoadBalancer, or other external exposure. Remote agents need a separately configured private HTTPS path such as a VPN or an authenticated reverse proxy; Redis must remain private.
-
-Active Checks choose exactly one execution type: a referenced Script or a typed built-in collector. Both use the shared executor. `runOn` selects the environment: `cluster` (the default) or `agent/<id>`.
-
-The Helm chart deploys cluster runners into a dedicated namespace, separate from the controller and its Kubernetes Secrets. Runners have no Kubernetes API token. Redis remains in the controller namespace and is reached by its service DNS name. Redis ACLs give the controller its own user and give runners a separate user limited to the check and result streams and read access to the scripts; the runner password is supplied through a Secret in both namespaces. The chart generates distinct passwords and corresponding Secrets when credentials are not externally managed.
-
-Below a diagram depicts the overall architecture: 
+Pinglow follows a controller-workers architecture:
 
 ![Pinglow Architecture](/img/pinglow_architecture.svg)
+
+## Components
+
+- **Controller:** watches the Pinglow custom resources, schedules Checks, processes results, stores them in TimescaleDB and sends Telegram notifications. It also serves the REST API and the agent gateway, on the same Service.
+- **Runners:** consume jobs for the cluster from a Redis stream, execute Scripts or built-in collectors, and publish the results to a second stream. Jobs reference their Script by name; the controller keeps one copy of each Script in Redis.
+- **Agents:** connect outbound to the controller with long polling, execute allowlisted Checks assigned to their target, and submit the results. They never connect to Redis.
+- **Redis:** carries jobs and results between the controller and the runners, and holds the queued agent jobs.
+- **TimescaleDB:** stores Check results and performance data.
+- **[Web frontend](https://github.com/sbettid/pinglow-frontend):** uses the REST API, with OIDC login through your identity provider.
+
+Passive Checks are not executed by Pinglow: external systems submit their results to the REST API.
+
+## Where Checks run
+
+Active Checks have exactly one execution type, a referenced Script or a typed built-in collector (`ping`, `http`, `disk`, `memory` or `load`). Runners and agents use the same executor. `runOn` selects the environment:
+
+| `runOn` | Executed by |
+| --- | --- |
+| `cluster` (default) | a runner |
+| `agent/<id>` | the agent with that target: a host agent, or a node agent (`<id>` is the node name, with dots replaced by hyphens) |
+| `agent/kube-cluster` | any one node agent |
+
+## Agents
+
+**Host agents** run as a systemd service on Linux machines, inside or outside the cluster. They use a pre-generated API key, and their allowlist is part of their local configuration. The chart creates no Ingress or other external exposure, so remote agents need a private HTTPS path that you configure, such as a VPN or an authenticated reverse proxy.
+
+**Node agents** are deployed by the chart when `nodeMonitoring.enabled` is set. Each one enrolls with its pod's ServiceAccount token, which the controller verifies, and receives a key for its node. The keys are kept in a separate namespace and rotated. The controller creates the configured `memory`, `disk` and `load` Checks for every node, grouped by node. A node agent may also run Checks listed in `nodeMonitoring.checks`; only those can run Scripts or receive Secrets, and the controller enforces this when it hands out jobs. See [Node monitoring](/docs/deployment/values#node-monitoring-nodemonitoring).
+
+## Security boundaries
+
+- Runners live in a dedicated namespace, separate from the controller and its Secrets, and have no Kubernetes API token.
+- Redis stays private in the controller namespace. The runner has its own Redis ACL user, limited to the check and result streams and read access to Scripts.
+- Scripts run as a user separate from the runner or agent process.
+- Node agents mount no node files. For disk collectors they mount only an empty directory on each monitored filesystem.
+- The chart generates distinct passwords and Secrets when credentials are not externally managed.

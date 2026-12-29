@@ -1694,8 +1694,13 @@ mod startup_tests {
     async fn stub_db() -> Arc<tokio_postgres::Client> {
         let (client_side, mut server_side) = tokio::io::duplex(1024);
         tokio::spawn(async move {
-            let mut startup = [0; 512];
-            server_side.read(&mut startup).await.unwrap();
+            let mut length = [0; 4];
+            server_side.read_exact(&mut length).await.unwrap();
+
+            let length = u32::from_be_bytes(length) as usize;
+
+            let mut startup = vec![0; length - 4];
+            server_side.read_exact(&mut startup).await.unwrap();
             // AuthenticationOk followed by ReadyForQuery
             server_side
                 .write_all(b"R\x00\x00\x00\x08\x00\x00\x00\x00Z\x00\x00\x00\x05I")
