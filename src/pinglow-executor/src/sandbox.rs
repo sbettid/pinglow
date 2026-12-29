@@ -596,7 +596,7 @@ mod tests {
         let acl_len = unsafe {
             libc::getxattr(
                 path_cstr.as_ptr(),
-                b"system.posix_acl_access\0".as_ptr().cast(),
+                c"system.posix_acl_access".as_ptr().cast(),
                 acl.as_mut_ptr().cast(),
                 acl.len(),
             )
