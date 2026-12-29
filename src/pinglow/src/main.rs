@@ -119,6 +119,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         config.redis_stream_max_len,
         Client::try_default().await?,
         config.clone(),
+        postgres_client_arc.clone(),
     ));
 
     // Spawn the task that will process the results

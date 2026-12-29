@@ -1,5 +1,5 @@
 use anyhow::Error;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use kube::ResourceExt;
 use log::debug;
 use log::error;
@@ -7,9 +7,11 @@ use log::info;
 use pinglow_common::PinglowCheck;
 use redis::Client as RedisClient;
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::select;
+use tokio_postgres::Client as PostgresClient;
 
 use tokio::{sync::mpsc, time::Instant};
 
@@ -37,13 +39,51 @@ pub enum RunnableCheckEvent {
 }
 
 /**
+ * Time to wait before the first run of a newly scheduled check, i.e.
+ * `clamp(last_result + interval, now, now + interval) - now`.
+ * A check without any result is due right away.
+ */
+fn initial_delay(
+    last_result_at: Option<DateTime<Utc>>,
+    interval: Duration,
+    now: DateTime<Utc>,
+) -> Duration {
+    let Some(last_result_at) = last_result_at else {
+        return Duration::ZERO;
+    };
+
+    // A result timestamped in the future (clock skew) counts as just received
+    let elapsed = (now - last_result_at).to_std().unwrap_or(Duration::ZERO);
+
+    interval.saturating_sub(elapsed)
+}
+
+async fn fetch_last_result_at(
+    postgres_client: Arc<PostgresClient>,
+    check_name: String,
+) -> Result<Option<DateTime<Utc>>, Error> {
+    let row = postgres_client
+        .query_opt(
+            "SELECT timestamp FROM check_result WHERE check_name = $1 ORDER BY timestamp DESC LIMIT 1",
+            &[&check_name],
+        )
+        .await?;
+
+    Ok(row.map(|row| row.get("timestamp")))
+}
+
+/**
  * This function handles the addition/update and removal of checks when an events on the Kube side occurs
  */
-async fn handle_check_event(
+async fn handle_check_event<F, Fut>(
     event: RunnableCheckEvent,
     queue: &mut BTreeMap<Instant, ScheduledCheck>,
     shared_checks: SharedPinglowChecks,
-) {
+    last_result_at: F,
+) where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<Option<DateTime<Utc>>, Error>>,
+{
     match event {
         RunnableCheckEvent::AddOrUpdate {
             definition,
@@ -78,7 +118,15 @@ async fn handle_check_event(
             let next_run = if let Some(removed) = removed {
                 removed.next_run
             } else {
-                Instant::now() + Duration::from_secs(interval)
+                let interval = Duration::from_secs(interval);
+                let delay = match last_result_at(check_name.clone()).await {
+                    Ok(last_result_at) => initial_delay(last_result_at, interval, Utc::now()),
+                    Err(e) => {
+                        error!("Error reading last result of check {check_name}: {e}");
+                        interval
+                    }
+                };
+                Instant::now() + delay
             };
 
             queue.insert(
@@ -106,7 +154,9 @@ pub async fn scheduler_loop(
     redis_stream_max_len: usize,
     client: kube::Client,
     config: PinglowConfig,
+    postgres_client: Arc<PostgresClient>,
 ) {
+    let last_result_at = |check_name| fetch_last_result_at(postgres_client.clone(), check_name);
     let mut queue: BTreeMap<Instant, ScheduledCheck> = BTreeMap::new();
 
     info!("Starting checks scheduling");
@@ -125,19 +175,13 @@ pub async fn scheduler_loop(
             select! {
                 maybe_event = event_rx.recv() => {
                     if let Some(event) = maybe_event {
-                        handle_check_event(event, &mut queue, shared_checks.clone()).await
+                        handle_check_event(event, &mut queue, shared_checks.clone(), last_result_at).await
                     }
                 }
                 _ = tokio::time::sleep(delay) => {
-                    // Check still valid? (not removed)
+                    // Removed checks have already left the queue. A check missing from
+                    // shared_checks only failed to resolve so far, and is retried below
                     let check_name = scheduled_check.definition.name_any();
-                    if !shared_checks
-                        .read()
-                        .await
-                        .contains_key(&check_name)
-                    {
-                        continue; // Skip deleted check
-                    }
 
                     // Skip checks if interval is not defined
                     let check_interval = if let Some(interval) = scheduled_check.definition.spec.interval {
@@ -178,7 +222,7 @@ pub async fn scheduler_loop(
         } else {
             // No scheduled checks, wait for events
             if let Some(event) = event_rx.recv().await {
-                handle_check_event(event, &mut queue, shared_checks.clone()).await
+                handle_check_event(event, &mut queue, shared_checks.clone(), last_result_at).await
             }
         }
     }
@@ -270,6 +314,46 @@ mod tests {
         Arc::new(RwLock::new(HashMap::new()))
     }
 
+    async fn no_result(_check_name: String) -> Result<Option<DateTime<Utc>>, Error> {
+        Ok(None)
+    }
+
+    #[test]
+    fn initial_delay_is_derived_from_last_result() {
+        let now = Utc::now();
+        let interval = Duration::from_secs(600);
+        let delay_for = |age_seconds: i64| {
+            let last_result_at = now - ChronoDuration::seconds(age_seconds);
+            initial_delay(Some(last_result_at), interval, now)
+        };
+
+        assert_eq!(initial_delay(None, interval, now), Duration::ZERO);
+        assert_eq!(delay_for(3600), Duration::ZERO);
+        assert_eq!(delay_for(600), Duration::ZERO);
+        assert_eq!(delay_for(240), Duration::from_secs(360));
+        assert_eq!(delay_for(-30), interval);
+    }
+
+    #[tokio::test]
+    async fn failed_result_lookup_waits_a_full_interval() {
+        let mut queue = BTreeMap::new();
+        let before = Instant::now();
+
+        handle_check_event(
+            RunnableCheckEvent::AddOrUpdate {
+                definition: definition("check-a", Some(60), false),
+                runnable: None,
+            },
+            &mut queue,
+            shared_checks(),
+            |_| async { Err(anyhow::anyhow!("database unavailable")) },
+        )
+        .await;
+
+        let next_run = queue.values().next().unwrap().next_run;
+        assert!(next_run >= before + Duration::from_secs(60));
+    }
+
     #[tokio::test]
     async fn update_replaces_definition_and_preserves_schedule_time() {
         let mut queue = BTreeMap::new();
@@ -283,6 +367,7 @@ mod tests {
             },
             &mut queue,
             shared_checks.clone(),
+            no_result,
         )
         .await;
 
@@ -296,6 +381,7 @@ mod tests {
             },
             &mut queue,
             shared_checks,
+            no_result,
         )
         .await;
 
@@ -317,6 +403,7 @@ mod tests {
             },
             &mut queue,
             shared_checks.clone(),
+            no_result,
         )
         .await;
 
@@ -327,6 +414,7 @@ mod tests {
             },
             &mut queue,
             shared_checks.clone(),
+            no_result,
         )
         .await;
 
@@ -353,6 +441,7 @@ mod tests {
             },
             &mut queue,
             shared_checks.clone(),
+            no_result,
         )
         .await;
 
@@ -363,6 +452,7 @@ mod tests {
             },
             &mut queue,
             shared_checks,
+            no_result,
         )
         .await;
 
@@ -381,6 +471,7 @@ mod tests {
             },
             &mut queue,
             shared_checks.clone(),
+            no_result,
         )
         .await;
 
@@ -391,6 +482,7 @@ mod tests {
             },
             &mut queue,
             shared_checks,
+            no_result,
         )
         .await;
 
@@ -409,6 +501,7 @@ mod tests {
             },
             &mut queue,
             shared_checks.clone(),
+            no_result,
         )
         .await;
 
@@ -416,6 +509,7 @@ mod tests {
             RunnableCheckEvent::Remove("check-a".to_owned()),
             &mut queue,
             shared_checks.clone(),
+            no_result,
         )
         .await;
 
