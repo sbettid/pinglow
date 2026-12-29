@@ -55,6 +55,8 @@ struct ApiKeyCredential {
     role: UserRole,
     check_groups: Option<Vec<String>>,
     agent_targets: Option<Vec<String>>,
+    /// Set for keys handed out by node enrollment.
+    node_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -281,6 +283,10 @@ async fn reconcile_api_key(
                                     role: binding.spec.role.clone(),
                                     check_groups: binding.spec.check_groups.clone(),
                                     agent_targets: agent_targets.clone(),
+                                    node_name: binding
+                                        .annotations()
+                                        .get(NODE_NAME_ANNOTATION)
+                                        .cloned(),
                                 },
                             );
                         }
@@ -324,6 +330,41 @@ pub struct AgentEnrollmentResponse {
     allowed_checks: Vec<String>,
     /// Allowed only because of the node monitoring label, so never run as scripts.
     collector_only_checks: Vec<String>,
+}
+
+pub(crate) const NODE_NAME_ANNOTATION: &str = "pinglow.io/node-name";
+
+/// What a node agent may receive for a Check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NodeAccess {
+    /// Listed by the administrator in `nodeMonitoring.checks`.
+    Full,
+    /// Allowed only by the node monitoring label: no script and no secrets.
+    CollectorOnly,
+    Denied,
+}
+
+pub(crate) fn node_access(check: &Check, node_name: &str, listed: &[String]) -> NodeAccess {
+    let run_on = check.spec.runOn.as_deref();
+    if run_on != Some(format!("agent/{node_name}").as_str()) && run_on != Some("agent/kube-cluster")
+    {
+        return NodeAccess::Denied;
+    }
+    let name = check.metadata.name.as_deref().unwrap_or_default();
+    if listed.iter().any(|allowed| allowed == name) {
+        return NodeAccess::Full;
+    }
+    let labelled = check
+        .metadata
+        .labels
+        .as_ref()
+        .and_then(|labels| labels.get("pinglow.io/node-monitoring"))
+        .is_some_and(|value| value == "true");
+    if labelled {
+        NodeAccess::CollectorOnly
+    } else {
+        NodeAccess::Denied
+    }
 }
 
 fn review_accepts_audience(status: Option<&TokenReviewStatus>, expected: &str) -> bool {
@@ -463,33 +504,20 @@ pub async fn agent_enroll(
     let checks_api: Api<Check> = Api::namespaced(client.clone(), &config.target_namespace);
     let mut allowed_checks = Vec::new();
     let mut collector_only_checks = Vec::new();
-    let additional_allowed = config
-        .node_monitoring_checks
-        .iter()
-        .map(String::as_str)
-        .collect::<std::collections::HashSet<_>>();
     for check in checks_api
         .list(&Default::default())
         .await
         .map_err(|_| Status::InternalServerError)?
     {
-        let run_on = check.spec.runOn.as_deref();
-        let is_node_check = check
-            .metadata
-            .labels
-            .as_ref()
-            .and_then(|labels| labels.get("pinglow.io/node-monitoring"))
-            .is_some_and(|value| value == "true");
+        let access = node_access(&check, &request.node_name, &config.node_monitoring_checks);
         let name = check.metadata.name.unwrap_or_default();
-        let targets_node = run_on == Some(format!("agent/{}", request.node_name).as_str());
-        let targets_cluster = run_on == Some("agent/kube-cluster");
-        if (targets_node || targets_cluster)
-            && (additional_allowed.contains(name.as_str()) || is_node_check)
-        {
-            if !additional_allowed.contains(name.as_str()) {
+        match access {
+            NodeAccess::Full => allowed_checks.push(name),
+            NodeAccess::CollectorOnly => {
                 collector_only_checks.push(name.clone());
+                allowed_checks.push(name);
             }
-            allowed_checks.push(name);
+            NodeAccess::Denied => {}
         }
     }
     allowed_checks.sort();
@@ -697,6 +725,7 @@ pub struct OperatorApiKey;
 pub struct AgentApiKey {
     pub binding: String,
     pub targets: Vec<String>,
+    pub node_name: Option<String>,
 }
 
 fn resolve_agent_targets(
@@ -780,6 +809,7 @@ impl<'r> FromRequest<'r> for AgentApiKey {
                 Some(targets) => Outcome::Success(AgentApiKey {
                     binding: credential.binding.clone(),
                     targets: targets.clone(),
+                    node_name: credential.node_name.clone(),
                 }),
                 None => Outcome::Error((Status::Forbidden, ())),
             },
@@ -1017,6 +1047,46 @@ async fn verify_id_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_access_follows_the_administrator_list_and_label() {
+        let check = |name: &str, run_on: &str, labelled: bool| -> Check {
+            let labels = if labelled {
+                serde_json::json!({ "pinglow.io/node-monitoring": "true" })
+            } else {
+                serde_json::json!({})
+            };
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "pinglow.io/v1alpha1",
+                "kind": "Check",
+                "metadata": { "name": name, "labels": labels },
+                "spec": { "runOn": run_on, "passive": false }
+            }))
+            .unwrap()
+        };
+        let listed = ["listed".to_string()];
+        let access = |check: Check| node_access(&check, "node-a", &listed);
+        assert_eq!(
+            access(check("listed", "agent/node-a", false)),
+            NodeAccess::Full
+        );
+        assert_eq!(
+            access(check("listed", "agent/kube-cluster", false)),
+            NodeAccess::Full
+        );
+        assert_eq!(
+            access(check("auto", "agent/node-a", true)),
+            NodeAccess::CollectorOnly
+        );
+        assert_eq!(
+            access(check("other", "agent/kube-cluster", false)),
+            NodeAccess::Denied
+        );
+        assert_eq!(
+            access(check("listed", "agent/node-b", true)),
+            NodeAccess::Denied
+        );
+    }
 
     fn agent_claims() -> Value {
         serde_json::json!({ "kubernetes.io": {
@@ -1324,6 +1394,7 @@ mod tests {
             role: UserRole::Operator,
             check_groups: Some(vec!["home".to_string()]),
             agent_targets: None,
+            node_name: None,
         };
         assert_eq!(credential.binding, "test-binding");
         assert_eq!(credential.role, UserRole::Operator);

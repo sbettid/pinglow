@@ -12,6 +12,7 @@ use log::{error, info, warn};
 use pinglow_common::{BuiltinCollector, UserRole};
 
 use crate::{
+    auth::NODE_NAME_ANNOTATION,
     check::{Check, CheckGroup, CheckGroupSpec, CheckSpec},
     config::PinglowConfig,
 };
@@ -221,6 +222,12 @@ async fn reconcile_node(
         ]
         .into_iter()
         .collect(),
+    );
+    // Marks the key as a node key, so job dispatch can restrict it.
+    binding.metadata.annotations = Some(
+        [(NODE_NAME_ANNOTATION.to_string(), node_name.clone())]
+            .into_iter()
+            .collect(),
     );
     rotate_expired_key(client, config, &format!("{binding_name}-api-key")).await?;
     credential_api
