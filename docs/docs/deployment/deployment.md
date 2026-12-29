@@ -9,8 +9,9 @@ This page describes a regular installation of Pinglow with the Helm chart. If yo
 ## Optional node monitoring
 
 Set `nodeMonitoring.enabled=true` to deploy the node-agent DaemonSet and enable
-per-node built-in collector reconciliation. The chart needs an internal or
-externally reachable controller URL in `nodeMonitoring.controllerUrl`.
+per-node built-in collector reconciliation. Node agents need either an HTTPS
+`nodeMonitoring.controllerUrl`, or `nodeMonitoring.allowInsecureHttp: true` to use
+the in-cluster Service. See [Controller URL](/docs/deployment/values#controller-url).
 
 ```yaml
 nodeMonitoring:
@@ -35,7 +36,8 @@ The default chart node-agent flow uses Kubernetes projected ServiceAccount
 tokens and controller-side identity validation. For an agent container using
 pre-generated credentials instead, create an `ApiKeyBinding` and mount its
 API-key Secret read-only as `apiKeyFile`; see [Pinglow agent](/docs/deployment/agent).
-Host procfs/rootfs mounts are needed for host memory/load/disk collectors.
+Memory and load collectors need no host mounts. Disk collectors mount only an empty
+directory on each monitored filesystem.
 
 ## 1. Prepare the namespace
 

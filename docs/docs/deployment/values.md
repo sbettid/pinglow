@@ -50,33 +50,47 @@ ServiceAccount tokens or node pods can use pre-generated API credentials.
 
 | Value | Default | Description |
 | --- | --- | --- |
-| `nodeMonitoring.enabled` | `false` | Enables node-agent resources, node reconciliation, and the credentials namespace. |
-| `nodeMonitoring.credentialsNamespace` | `pinglow-node-credentials` | Namespace for per-node `ApiKeyBinding` and API-key Secret resources. |
-| `nodeMonitoring.agentNamespace` | release namespace | Namespace containing the node-agent DaemonSet. |
-| `nodeMonitoring.controllerUrl` | `""` | Controller URL reachable from node pods. Production deployments should use HTTPS. |
-| `nodeMonitoring.allowInsecureHttp` | `false` | Development-only exception for HTTP controller access. |
-| `nodeMonitoring.collectors` | `[]` | Built-in collector definitions; Supported types: load, memory and disk. the chart reconciles one collector Check per enabled collector and node, with checks being named `<node-name>-<collector>` and being grouped by node. |
-| `nodeMonitoring.extraDiskPaths` | `[]` | Extra node paths for user-created disk Checks. Only an empty `<path>/.pinglow-probe` directory is mounted for each path (and for disk collector paths); a missing path is created on the node. |
-| Node agent targets | node name | Checks you write for a node use `runOn: agent/<node-name>`, with any dot replaced by a hyphen. |
+| `nodeMonitoring.enabled` | `false` | Deploys the node agents and creates the node checks. |
+| `nodeMonitoring.controllerUrl` | `""` | Base URL node agents use to reach the controller. See [Controller URL](#controller-url). |
+| `nodeMonitoring.allowInsecureHttp` | `false` | Allows plain HTTP. Required when `controllerUrl` is empty or starts with `http://`. |
+| `nodeMonitoring.credentialsNamespace` | `pinglow-node-credentials` | Namespace the chart creates for per-node API keys. It must not exist already, and must differ from the release namespace. |
+| `nodeMonitoring.agentNamespace` | release namespace | Namespace of the agent DaemonSet. A different one must already exist. |
+| `nodeMonitoring.image.repository` | `ghcr.io/sbettid/pinglow-agent` | Node agent image repository. |
+| `nodeMonitoring.image.tag` | chart `appVersion` | Node agent image tag. |
+| `nodeMonitoring.image.pullPolicy` | `IfNotPresent` | Node agent image pull policy. |
+| `nodeMonitoring.intervalSeconds` | `60` | How often each node check runs. |
 | `nodeMonitoring.keyTtlHours` | `24` | Age after which a node API key is replaced. `0` disables rotation. |
-| `nodeMonitoring.checks` | `[]` | Exact names of additional user-created Checks to allow on nodes/shared cluster targets; the chart does not create these Checks. |
-| `nodeMonitoring.image.repository` | `ghcr.io/sbettid/pinglow-agent` | Node-agent container repository. |
-| `nodeMonitoring.image.tag` | chart `appVersion` | Node-agent image tag. |
-| `nodeMonitoring.image.pullPolicy` | `IfNotPresent` | Node-agent image pull policy. |
+| `nodeMonitoring.collectors` | `[]` | `memory`, `disk` and `load` collectors. One check is created per collector and node, named `<node-name>-<collector>` and grouped by node. |
+| `nodeMonitoring.extraDiskPaths` | `[]` | Extra node paths for disk checks you create yourself. |
+| `nodeMonitoring.checks` | `[]` | Names of checks you create yourself that node agents may run. |
+| `nodeMonitoring.tolerations` | tolerate everything | Tolerations of the agent pods. |
+| `nodeMonitoring.nodeSelector` | `{}` | Node selector of the agent pods. Checks are still created for excluded nodes. |
+| `nodeMonitoring.resources` | requests `20m`/`32Mi`, limits `200m`/`128Mi` | Resources of each agent pod. |
 
-The chart's Kubernetes-enrollment mode uses the DaemonSet pod's projected
-ServiceAccount token, `TokenReview`, Pod/DaemonSet ownership and node identity
-checks. Agents do not mount the generated node API-key Secret directly in this
-mode.
+### Controller URL
 
-For a conventional container deployment with pre-generated credentials, create
-the `ApiKeyBinding`, mount its API-key Secret read-only, and configure
-`apiKeyFile` in the agent YAML. This can also be used outside Kubernetes. The
-agent container should mount host `/proc` and the host root read-only when
-memory/load/disk collectors need host data. The Linux systemd setuid/ACL
-sandbox is not automatically equivalent to a container sandbox; script
-execution in containers requires a separately designed and tested privilege/
-filesystem/network policy.
+Either set `controllerUrl` to an HTTPS endpoint that you provide in front of the
+controller Service (the chart creates no ingress), or leave it empty and set
+`allowInsecureHttp: true` to use the in-cluster Service over plain HTTP. In that
+case tokens, API keys and check secrets are unencrypted on the cluster network
+unless something else, such as a service mesh, encrypts it. The certificate of an
+HTTPS endpoint must be trusted by the agent image's system CA store.
+
+### Checks you write yourself
+
+Add the check's name to `nodeMonitoring.checks` and set `runOn: agent/<node-name>`,
+with any dot in the node name replaced by a hyphen, or `agent/kube-cluster` for any
+node.
+
+### Disk paths
+
+For each disk path, the agent mounts only an empty `<path>/.pinglow-probe`
+directory, which reports the usage of the filesystem it is on. A missing path is
+created on the node. Memory and load collectors need no host mounts.
+
+The chart's enrollment uses the agent pod's projected ServiceAccount token, which
+the controller validates together with the pod, its DaemonSet and its node. To run
+an agent with a pre-generated API key instead, see [Pinglow agent](/docs/deployment/agent).
 
 ## Autoscaling (`keda`)
 
