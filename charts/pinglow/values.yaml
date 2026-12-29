@@ -79,19 +79,41 @@ runner:
 # and collector Checks for every node, and node agents enroll with projected
 # Kubernetes ServiceAccount tokens.
 nodeMonitoring:
+  # Runs an agent on every node and creates the collector checks below.
   enabled: false
-  credentialsNamespace: pinglow-node-credentials
-  agentNamespace: "" # defaults to the release namespace
+
+  # How node agents reach the controller. Set ONE of these two:
+  #
+  # a) controllerUrl: the HTTPS address of your TLS endpoint in front of the
+  #    controller Service (ingress or gateway), as seen from the agent pods,
+  #    for example https://pinglow.example.com. Do not add /agent: the agent
+  #    appends it. The certificate must be trusted by the agent image's system
+  #    CA store; the chart has no option for a private CA.
+  # b) allowInsecureHttp: true with controllerUrl empty: agents use the
+  #    in-cluster Service (http://<release>.<namespace>.svc). Tokens, API keys and
+  #    check secrets then cross the cluster network unencrypted, unless something
+  #    such as a service mesh encrypts it.
+  #
+  # allowInsecureHttp is also required if controllerUrl itself starts with http://.
+  controllerUrl: ""
   allowInsecureHttp: false
+
+  # Namespace the chart creates for the per-node API keys. It must not exist
+  # already, and must differ from the release namespace.
+  credentialsNamespace: pinglow-node-credentials
+  # Namespace of the agent DaemonSet. Empty uses the release namespace; any other
+  # namespace must already exist.
+  agentNamespace: ""
   image:
     repository: ghcr.io/sbettid/pinglow-agent
     # Empty uses the chart appVersion as tag.
     tag: ""
     pullPolicy: IfNotPresent
-  controllerUrl: ""
+  # How often each node check runs, in seconds.
+  intervalSeconds: 60
   # Node API keys are replaced after this many hours. 0 disables rotation.
   keyTtlHours: 24
-  intervalSeconds: 60
+
   # Checks created automatically for every node. Empty creates none.
   # Supported types: memory, disk and load. Thresholds must be numbers,
   # not strings (with Helm, use --set rather than --set-string for them).

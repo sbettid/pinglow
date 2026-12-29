@@ -339,8 +339,6 @@ helm template pinglow-dev "$ROOT_DIR/charts/pinglow" \
   --set timescaledb.enabled=false \
   --set nodeMonitoring.enabled=true \
   --set nodeMonitoring.credentialsNamespace=pinglow-node-credentials \
-  --set nodeMonitoring.agentNamespace="$NAMESPACE" \
-  --set-string nodeMonitoring.controllerUrl="http://pinglow-dev.pinglow.svc.cluster.local:80" \
   --set nodeMonitoring.allowInsecureHttp=true \
   --set-string nodeMonitoring.image.repository=localhost/pinglow-agent \
   --set-string nodeMonitoring.image.tag=dev \

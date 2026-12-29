@@ -6,6 +6,13 @@
 {{- end }}
 {{- end }}
 {{- $diskPaths = uniq $diskPaths }}
+{{- $controllerUrl := .Values.nodeMonitoring.controllerUrl }}
+{{- if not $controllerUrl }}
+{{- if not .Values.nodeMonitoring.allowInsecureHttp }}
+{{- fail "Set nodeMonitoring.controllerUrl to an HTTPS URL, or set nodeMonitoring.allowInsecureHttp=true to use the in-cluster HTTP Service" }}
+{{- end }}
+{{- $controllerUrl = printf "http://%s.%s.svc" .Release.Name .Release.Namespace }}
+{{- end }}
 {{- $agentNamespace := default .Release.Namespace .Values.nodeMonitoring.agentNamespace }}
 apiVersion: v1
 kind: ServiceAccount
@@ -76,7 +83,7 @@ spec:
                 fieldRef:
                   fieldPath: spec.nodeName
             - name: PINGLOW_CONTROLLER_URL
-              value: {{ required "nodeMonitoring.controllerUrl must be an HTTPS controller URL for node agents" .Values.nodeMonitoring.controllerUrl | quote }}
+              value: {{ $controllerUrl | quote }}
             {{- if $diskPaths }}
             - name: PINGLOW_HOST_ROOT
               value: /host/root
