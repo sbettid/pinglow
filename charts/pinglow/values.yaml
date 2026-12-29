@@ -115,17 +115,9 @@ nodeMonitoring:
   #     warningLoad: 4                  # absolute load average, not a percentage
   #     criticalLoad: 8                 # tune to the node's CPU count
   collectors: []
-<<<<<<< HEAD
-  # Node directories to mount for disk Checks you create yourself. The paths of
-  # disk collectors above are mounted automatically.
-=======
-  # Let node agents claim agent/kube-cluster jobs. Every node can then receive
-  # those Checks, including their secrets.
-  clusterChecks: false
   # Extra node paths for disk Checks you create yourself. For these and for disk
   # collector paths, only an empty <path>/.pinglow-probe directory is mounted.
   # A missing path is created on the node, so check the spelling.
->>>>>>> security(agent): stop mounting node files and the host /proc
   extraDiskPaths: []
   # Exact names of additional Check resources created separately by the user.
   checks: []
