@@ -63,16 +63,43 @@ pub async fn start_rocket(
             auth_state.clone(),
         ));
     }
+    let kube_client = kube::Client::try_default().await?;
+    let rocket = build_rocket(
+        pinglow_config,
+        shared_checks,
+        client,
+        auth_state,
+        gateway_state,
+        kube_client,
+    );
+
+    let rocket = rocket.ignite().await?;
+
+    let shutdown = rocket.shutdown();
+
+    Ok((rocket, shutdown))
+}
+
+/// Every state a route asks for must be managed here, or Rocket refuses to start.
+fn build_rocket(
+    pinglow_config: PinglowConfig,
+    shared_checks: SharedPinglowChecks,
+    client: Arc<tokio_postgres::Client>,
+    auth_state: Arc<auth::AuthState>,
+    gateway_state: AgentGatewayState,
+    kube_client: kube::Client,
+) -> Rocket<rocket::Build> {
     let figment = rocket::Config::figment()
         .merge(("address", "0.0.0.0"))
         .merge(("port", 8000));
 
-    let rocket = rocket::custom(figment)
+    rocket::custom(figment)
         .manage(pinglow_config)
         .manage(shared_checks)
         .manage(client)
         .manage(auth_state)
         .manage(gateway_state)
+        .manage(kube_client)
         .mount(
             "/",
             routes![
@@ -92,13 +119,7 @@ pub async fn start_rocket(
                 agent_next_job,
                 agent_submit_result
             ],
-        );
-
-    let rocket = rocket.ignite().await?;
-
-    let shutdown = rocket.shutdown();
-
-    Ok((rocket, shutdown))
+        )
 }
 
 #[derive(Clone)]
@@ -1661,5 +1682,67 @@ mod node_job_tests {
             .collector
             .is_some());
         assert!(redacted(auth::NodeAccess::Denied).collector.is_none());
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A database client backed by a stub that only completes the handshake.
+    async fn stub_db() -> Arc<tokio_postgres::Client> {
+        let (client_side, mut server_side) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            let mut startup = [0; 512];
+            server_side.read(&mut startup).await.unwrap();
+            // AuthenticationOk followed by ReadyForQuery
+            server_side
+                .write_all(b"R\x00\x00\x00\x08\x00\x00\x00\x00Z\x00\x00\x00\x05I")
+                .await
+                .unwrap();
+            std::future::pending::<()>().await;
+        });
+        let (client, _connection) = tokio_postgres::Config::new()
+            .user("test")
+            .connect_raw(client_side, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        Arc::new(client)
+    }
+
+    #[tokio::test]
+    async fn api_server_has_all_the_state_its_routes_need() {
+        for (key, value) in [
+            ("DB_USER", "test"),
+            ("DB_USER_PASSWORD", "test"),
+            ("REDIS_PASSWORD", "test"),
+        ] {
+            std::env::set_var(key, value);
+        }
+        let config = crate::config::get_config_from_env();
+        let redis = redis::Client::open("redis://127.0.0.1:1").unwrap();
+        let auth_state = auth::AuthState::for_tests(redis.clone());
+        let gateway_state = AgentGatewayState {
+            redis,
+            next_target_index: Arc::new(AtomicUsize::new(0)),
+            stream_max_len: 1,
+        };
+        let kube_client =
+            kube::Client::try_from(kube::Config::new("http://127.0.0.1:1".parse().unwrap()))
+                .unwrap();
+
+        let rocket = build_rocket(
+            config,
+            Default::default(),
+            stub_db().await,
+            auth_state,
+            gateway_state,
+            kube_client,
+        );
+
+        if let Err(error) = rocket.ignite().await {
+            panic!("the API server cannot start: {error:?}");
+        }
     }
 }

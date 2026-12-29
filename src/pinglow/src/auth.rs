@@ -119,6 +119,21 @@ struct Claims {
     additional: serde_json::Map<String, Value>,
 }
 
+#[cfg(test)]
+impl AuthState {
+    /// State with no bindings, built without reaching Kubernetes.
+    pub(crate) fn for_tests(redis: RedisClient) -> Arc<Self> {
+        Arc::new(Self {
+            redis,
+            bindings: Default::default(),
+            api_keys: Default::default(),
+            oidc: None,
+            cookie_secure: false,
+            http_client: reqwest::Client::new(),
+        })
+    }
+}
+
 pub async fn create_auth_state(
     config: &PinglowConfig,
     redis: RedisClient,
