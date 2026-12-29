@@ -18,6 +18,11 @@ spec:
         - name: {{ .Release.Name }}
           image: "{{ .Values.pinglow.image.repository }}:{{ default .Chart.AppVersion .Values.pinglow.image.tag }}"
           imagePullPolicy: {{ .Values.pinglow.image.pullPolicy }}
+          # Not ready until the API server listens, so a broken rollout is visible.
+          readinessProbe:
+            tcpSocket:
+              port: 8000
+            periodSeconds: 5
           envFrom:
             - secretRef:
                 name: {{ .Values.pinglow.OidcEnvFromSecret }}
