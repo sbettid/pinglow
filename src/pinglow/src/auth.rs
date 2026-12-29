@@ -304,7 +304,8 @@ async fn reconcile_api_key(
         if binding.metadata.deletion_timestamp.is_none() {
             apply_api_key(binding, &context).await?;
         }
-        return Ok(Action::await_change());
+        // Restores a key that a concurrent cache cleanup may have dropped.
+        return Ok(Action::requeue(std::time::Duration::from_secs(300)));
     }
     finalizer(&binding_api, API_KEY_FINALIZER, binding, |event| {
         let context = context.clone();
