@@ -93,6 +93,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Channels to communicate checks update events
     let (event_tx, event_rx) = mpsc::channel::<RunnableCheckEvent>(100);
 
+    // Spawn the task which will schedule the checks in a continuous way.
+    // It has to run before loading the checks: otherwise nothing drains the
+    // bounded channel and startup blocks once it is full
+    let mut scheduler = tokio::spawn(scheduler_loop(
+        event_rx,
+        shared_checks.clone(),
+        redis_client.clone(),
+        config.redis_stream_max_len,
+        Client::try_default().await?,
+        config.clone(),
+        postgres_client_arc.clone(),
+    ));
+
     // Load all the available checks
     load_checks(&config, event_tx.clone(), shared_original_checks.clone()).await?;
 
@@ -109,17 +122,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         shared_original_checks,
         postgres_client_arc.clone(),
         redis_client.clone(),
-    ));
-
-    // Spawn the task which will schedule the checks in a continuous way
-    let mut scheduler = tokio::spawn(scheduler_loop(
-        event_rx,
-        shared_checks.clone(),
-        redis_client.clone(),
-        config.redis_stream_max_len,
-        Client::try_default().await?,
-        config.clone(),
-        postgres_client_arc.clone(),
     ));
 
     // Spawn the task that will process the results
