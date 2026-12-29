@@ -108,14 +108,11 @@ async fn execute_script(
         )?;
         ensure_success(command, "creating Python virtual environment").await?;
     } else if previous_requirements_hash.as_deref() != Some(requirements_hash.as_str()) {
-        if python_requirements.is_empty() && venv_path.join("bin/pip").is_file() {
-            let command = check_command(
-                &sandbox,
-                "python3",
-                python_venv_clear_args(&venv_path, &python_requirements),
-            )?;
-            ensure_success(command, "creating Python virtual environment").await?;
-        } else if !python_requirements.is_empty() && !venv_path.join("bin/pip").is_file() {
+        let has_pip = venv_path.join("bin/pip").is_file();
+        // Recreate only to remove pip when it is no longer needed, or to add it.
+        if (python_requirements.is_empty() && has_pip)
+            || (!python_requirements.is_empty() && !has_pip)
+        {
             let command = check_command(
                 &sandbox,
                 "python3",
@@ -208,7 +205,7 @@ async fn ensure_success(mut command: Command, action: &str) -> Result<()> {
         .stderr(Stdio::piped())
         .output()
         .await
-        .with_context(|| format!("{action}"))?;
+        .with_context(|| action.to_string())?;
     if !output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -307,7 +304,7 @@ async fn execute_collector(collector: BuiltinCollector) -> Result<(String, Check
             if let (Some(path), Some(expected)) = (json_path.as_deref(), json_expected.as_deref()) {
                 let json: serde_json::Value =
                     serde_json::from_str(&body).context("HTTP response body is not valid JSON")?;
-                let actual = json_path_value(&json, &path)
+                let actual = json_path_value(&json, path)
                     .ok_or_else(|| anyhow!("JSON path '{path}' was not found"))?;
                 let expected: serde_json::Value = serde_json::from_str(expected)
                     .unwrap_or_else(|_| serde_json::Value::String(expected.to_owned()));
@@ -339,7 +336,8 @@ async fn execute_collector(collector: BuiltinCollector) -> Result<(String, Check
             if paths.iter().any(|path| !path.starts_with('/')) {
                 bail!("Disk collector paths must be absolute");
             }
-            let mounts = read_mounts()?;
+            let host_root = std::env::var("PINGLOW_HOST_ROOT").unwrap_or_default();
+            let mounts = node_mounts(read_mounts()?, &host_root);
             let mut seen = std::collections::HashSet::new();
             let mut metrics = Vec::new();
             let mut summaries = Vec::new();
@@ -508,7 +506,7 @@ fn execute_icmp_ping(host: &str, count: u32, timeout_seconds: u32) -> Result<Icm
     setsockopt(
         &socket,
         ReceiveTimeout,
-        &TimeVal::new(timeout_seconds as libc::time_t, 0),
+        &TimeVal::new(timeout_seconds.into(), 0),
     )
     .context("Unable to set ICMP socket timeout")?;
     let mut rtts = Vec::with_capacity(count as usize);
@@ -572,11 +570,11 @@ fn execute_icmp_ping(host: &str, count: u32, timeout_seconds: u32) -> Result<Icm
 
 fn icmp_checksum(packet: &[u8]) -> u16 {
     let mut sum = 0_u32;
-    let mut chunks = packet.chunks_exact(2);
-    for chunk in &mut chunks {
+    let chunks = packet.as_chunks::<2>();
+    for chunk in &mut chunks.0.iter() {
         sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
     }
-    if let [last] = chunks.remainder() {
+    if let [last] = chunks.1 {
         sum += (*last as u32) << 8;
     }
     while sum >> 16 != 0 {
@@ -794,6 +792,25 @@ struct Mount {
     filesystem_type: String,
 }
 
+/// Under a host root, keeps only the mounts below it, named by their node paths.
+fn node_mounts(mounts: Vec<Mount>, host_root: &str) -> Vec<Mount> {
+    let host_root = host_root.trim_end_matches('/');
+    if host_root.is_empty() {
+        return mounts;
+    }
+    mounts
+        .into_iter()
+        .filter_map(|mut mount| {
+            let path = mount.mount_point.strip_prefix(host_root)?;
+            if !path.is_empty() && !path.starts_with('/') {
+                return None;
+            }
+            mount.mount_point = if path.is_empty() { "/" } else { path }.to_string();
+            Some(mount)
+        })
+        .collect()
+}
+
 fn read_mounts() -> Result<Vec<Mount>> {
     let contents = fs::read_to_string("/proc/self/mountinfo").context("reading mount table")?;
     contents
@@ -835,11 +852,17 @@ fn path_matches_mount(path: &str, mount_point: &str) -> bool {
 }
 
 fn disk_usage(path: &str) -> Result<(f64, f64)> {
-    let path_c = CString::new(path).context("disk path contains a NUL byte")?;
+    let host_root = std::env::var("PINGLOW_HOST_ROOT").unwrap_or_default();
+    let host_path = if host_root.is_empty() {
+        path.to_string()
+    } else {
+        format!("{}{}", host_root.trim_end_matches('/'), path)
+    };
+    let path_c = CString::new(host_path.as_str()).context("disk path contains a NUL byte")?;
     let mut stats = unsafe { std::mem::zeroed::<libc::statvfs>() };
     if unsafe { libc::statvfs(path_c.as_ptr(), &mut stats) } != 0 {
         return Err(std::io::Error::last_os_error())
-            .context(format!("reading disk usage for {path}"));
+            .context(format!("reading disk usage for {host_path}"));
     }
     let block_size = stats.f_frsize as f64;
     let total = stats.f_blocks as f64 * block_size;
@@ -1012,6 +1035,25 @@ mod tests {
     #[test]
     fn mount_fields_decode_linux_escapes() {
         assert_eq!(decode_mount_field("/mnt/my\\040disk"), "/mnt/my disk");
+    }
+
+    #[test]
+    fn only_probe_mounts_are_reported_under_a_host_root() {
+        let mount = |mount_point: &str| Mount {
+            mount_point: mount_point.to_string(),
+            filesystem_type: "ext4".to_string(),
+        };
+        let mounts = vec![
+            mount("/"),
+            mount("/host/rootfs"),
+            mount("/host/root"),
+            mount("/host/root/var/lib"),
+        ];
+        let paths: Vec<_> = node_mounts(mounts, "/host/root")
+            .into_iter()
+            .map(|mount| mount.mount_point)
+            .collect();
+        assert_eq!(paths, ["/", "/var/lib"]);
     }
 
     #[test]

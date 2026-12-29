@@ -1,8 +1,15 @@
 use std::{collections::HashMap, sync::Arc};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures::StreamExt;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
-use k8s_openapi::{api::core::v1::Secret, ByteString};
+use k8s_openapi::{
+    api::{
+        authentication::v1::{TokenReview, TokenReviewSpec, TokenReviewStatus},
+        core::v1::{Node, Pod, Secret},
+    },
+    ByteString,
+};
 use kube::{
     api::{Patch, PatchParams},
     runtime::{
@@ -21,13 +28,16 @@ use rocket::{
     post,
     request::{FromRequest, Outcome},
     response::Redirect,
+    serde::json::Json,
     Request, State,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::RwLock;
 
+use crate::check::Check;
 use crate::config::{OidcConfig, PinglowConfig};
+use crate::node_monitoring::resource_name;
 use pinglow_common::{redis::check_stream_for_target, ApiKeyBinding, PinglowUserBinding, UserRole};
 
 #[derive(Clone, Debug)]
@@ -45,6 +55,8 @@ struct ApiKeyCredential {
     role: UserRole,
     check_groups: Option<Vec<String>>,
     agent_targets: Option<Vec<String>>,
+    /// Set for keys handed out by node enrollment.
+    node_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,6 +119,21 @@ struct Claims {
     additional: serde_json::Map<String, Value>,
 }
 
+#[cfg(test)]
+impl AuthState {
+    /// State with no bindings, built without reaching Kubernetes.
+    pub(crate) fn for_tests(redis: RedisClient) -> Arc<Self> {
+        Arc::new(Self {
+            redis,
+            bindings: Default::default(),
+            api_keys: Default::default(),
+            oidc: None,
+            cookie_secure: false,
+            http_client: reqwest::Client::new(),
+        })
+    }
+}
+
 pub async fn create_auth_state(
     config: &PinglowConfig,
     redis: RedisClient,
@@ -146,6 +173,7 @@ fn build_oidc_http_client(
 
 #[derive(Clone)]
 struct ApiKeyContext {
+    use_finalizer: bool,
     client: Client,
     state: Arc<AuthState>,
     namespace: String,
@@ -165,14 +193,88 @@ pub async fn reconcile_api_keys(
     config: PinglowConfig,
     state: Arc<AuthState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    run_api_key_controller(config.target_namespace, state, true).await
+}
+
+/// Keys of node agents. Their bindings carry no finalizer: Helm deletes their
+/// namespace while removing the controller, which would leave it Terminating.
+pub async fn reconcile_node_api_keys(
+    namespace: String,
+    state: Arc<AuthState>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    tokio::spawn(evict_deleted_keys(namespace.clone(), state.clone()));
+    run_api_key_controller(namespace, state, false).await
+}
+
+/// Revokes cached keys whose binding is gone.
+async fn evict_deleted_keys(namespace: String, state: Arc<AuthState>) {
+    use kube::runtime::WatchStreamExt;
+    let client = match Client::try_default().await {
+        Ok(client) => client,
+        Err(error) => {
+            warn!("Cannot watch node bindings: {error}");
+            return;
+        }
+    };
+    let bindings = Api::<ApiKeyBinding>::namespaced(client, &namespace);
+    let mut listed = std::collections::HashSet::new();
+    watcher(bindings, watcher::Config::default())
+        .default_backoff()
+        .for_each(|event| {
+            let gone = match event {
+                Ok(watcher::Event::Delete(binding)) => Some((binding.name_any(), false)),
+                Ok(watcher::Event::Init) => {
+                    listed.clear();
+                    None
+                }
+                Ok(watcher::Event::InitApply(binding)) => {
+                    listed.insert(binding.name_any());
+                    None
+                }
+                // Catches deletions missed while the watch was interrupted.
+                Ok(watcher::Event::InitDone) => Some((String::new(), true)),
+                Ok(watcher::Event::Apply(_)) => None,
+                Err(error) => {
+                    warn!("Node binding watch error: {error}");
+                    None
+                }
+            };
+            let listed = listed.clone();
+            let state = state.clone();
+            async move {
+                let Some((name, relisted)) = gone else {
+                    return;
+                };
+                state.api_keys.write().await.retain(|_, credential| {
+                    credential.node_name.is_none()
+                        || if relisted {
+                            listed.contains(&credential.binding)
+                        } else {
+                            credential.binding != name
+                        }
+                });
+            }
+        })
+        .await;
+}
+
+async fn run_api_key_controller(
+    namespace: String,
+    state: Arc<AuthState>,
+    use_finalizer: bool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let client = Client::try_default().await?;
-    let bindings = Api::<ApiKeyBinding>::namespaced(client.clone(), &config.target_namespace);
+    let bindings = Api::<ApiKeyBinding>::namespaced(client.clone(), &namespace);
     let context = Arc::new(ApiKeyContext {
         client,
         state,
-        namespace: config.target_namespace,
+        namespace,
+        use_finalizer,
     });
+    let secrets = Api::<Secret>::namespaced(context.client.clone(), &context.namespace);
     Controller::new(bindings, watcher::Config::default())
+        // Recreate a key as soon as its Secret is deleted.
+        .owns(secrets, watcher::Config::default())
         .run(reconcile_api_key, api_key_error_policy, context)
         .for_each(|result| async move {
             if let Err(error) = result {
@@ -183,111 +285,374 @@ pub async fn reconcile_api_keys(
     Ok(())
 }
 
+const API_KEY_FINALIZER: &str = "pinglow.io/api-key-finalizer";
+
 async fn reconcile_api_key(
     binding: Arc<ApiKeyBinding>,
     context: Arc<ApiKeyContext>,
 ) -> Result<Action, ApiKeyReconcileError> {
     let binding_api = Api::<ApiKeyBinding>::namespaced(context.client.clone(), &context.namespace);
-    let binding_name = binding.name_any();
-    let agent_targets = resolve_agent_targets(
-        binding.spec.agent_target.as_deref(),
-        binding.spec.agent_targets.as_deref(),
-    )
-    .map_err(ApiKeyReconcileError::Message)?;
-    let secret_name = binding
-        .spec
-        .secret_name
-        .clone()
-        .unwrap_or_else(|| format!("{binding_name}-api-key"));
-    finalizer(
-        &binding_api,
-        "pinglow.io/api-key-finalizer",
-        binding,
-        |event| {
-            let context = context.clone();
-            async move {
-                match event {
-                    Event::Apply(binding) => {
-                        let secrets =
-                            Api::<Secret>::namespaced(context.client.clone(), &context.namespace);
-                        let secret = match secrets.get_opt(&secret_name).await? {
-                            Some(secret) => secret,
-                            None => {
-                                let key = random_value();
-                                let owner = binding.controller_owner_ref(&()).ok_or_else(|| {
-                                    ApiKeyReconcileError::Message("missing owner reference".into())
-                                })?;
-                                let secret = Secret {
-                                    metadata: kube::api::ObjectMeta {
-                                        name: Some(secret_name.clone()),
-                                        namespace: Some(context.namespace.clone()),
-                                        owner_references: Some(vec![owner]),
-                                        ..Default::default()
-                                    },
-                                    type_: Some("Opaque".into()),
-                                    data: Some(
-                                        [(
-                                            String::from("API_KEY"),
-                                            ByteString(key.as_bytes().to_vec()),
-                                        )]
-                                        .into_iter()
-                                        .collect(),
-                                    ),
-                                    ..Default::default()
-                                };
-                                secrets
-                                    .patch(
-                                        &secret_name,
-                                        &PatchParams::apply("pinglow"),
-                                        &Patch::Apply(secret),
-                                    )
-                                    .await?
-                            }
-                        };
-                        context
-                            .state
-                            .api_keys
-                            .write()
-                            .await
-                            .retain(|_, credential| credential.binding != binding_name);
-                        if let Some(data) =
-                            secret.data.and_then(|data| data.get("API_KEY").cloned())
-                        {
-                            let key = String::from_utf8_lossy(&data.0).to_string();
-                            context.state.api_keys.write().await.insert(
-                                key,
-                                ApiKeyCredential {
-                                    binding: binding_name.clone(),
-                                    role: binding.spec.role.clone(),
-                                    check_groups: binding.spec.check_groups.clone(),
-                                    agent_targets: agent_targets.clone(),
-                                },
-                            );
-                        }
-                        Ok(Action::await_change())
-                    }
-                    Event::Cleanup(_) => {
-                        let secrets =
-                            Api::<Secret>::namespaced(context.client.clone(), &context.namespace);
-                        let _ = secrets.delete(&secret_name, &Default::default()).await;
-                        context
-                            .state
-                            .api_keys
-                            .write()
-                            .await
-                            .retain(|_, credential| credential.binding != binding_name);
-                        Ok(Action::await_change())
-                    }
-                }
+    if !context.use_finalizer {
+        // Bindings created by earlier builds still have the finalizer.
+        if binding
+            .finalizers()
+            .iter()
+            .any(|name| name == API_KEY_FINALIZER)
+        {
+            let others: Vec<_> = binding
+                .finalizers()
+                .iter()
+                .filter(|name| *name != API_KEY_FINALIZER)
+                .collect();
+            let patch = serde_json::json!({ "metadata": {
+                "finalizers": others,
+                "resourceVersion": binding.resource_version()
+            }});
+            binding_api
+                .patch(
+                    &binding.name_any(),
+                    &PatchParams::default(),
+                    &Patch::Merge(patch),
+                )
+                .await?;
+        }
+        if binding.metadata.deletion_timestamp.is_none() {
+            apply_api_key(binding, &context).await?;
+        }
+        // Restores a key that a concurrent cache cleanup may have dropped.
+        return Ok(Action::requeue(std::time::Duration::from_secs(300)));
+    }
+    finalizer(&binding_api, API_KEY_FINALIZER, binding, |event| {
+        let context = context.clone();
+        async move {
+            match event {
+                Event::Apply(binding) => apply_api_key(binding, &context).await?,
+                Event::Cleanup(binding) => remove_api_key(binding, &context).await,
             }
-        },
-    )
+            Ok::<_, ApiKeyReconcileError>(Action::await_change())
+        }
+    })
     .await
     .map_err(
         |error: kube::runtime::finalizer::Error<ApiKeyReconcileError>| {
             ApiKeyReconcileError::Finalizer(error.to_string())
         },
     )
+}
+
+fn secret_name_of(binding: &ApiKeyBinding) -> String {
+    binding
+        .spec
+        .secret_name
+        .clone()
+        .unwrap_or_else(|| format!("{}-api-key", binding.name_any()))
+}
+
+async fn apply_api_key(
+    binding: Arc<ApiKeyBinding>,
+    context: &ApiKeyContext,
+) -> Result<(), ApiKeyReconcileError> {
+    let binding_name = binding.name_any();
+    let agent_targets = resolve_agent_targets(
+        binding.spec.agent_target.as_deref(),
+        binding.spec.agent_targets.as_deref(),
+    )
+    .map_err(ApiKeyReconcileError::Message)?;
+    let secret_name = secret_name_of(&binding);
+    let secrets = Api::<Secret>::namespaced(context.client.clone(), &context.namespace);
+    let secret = match secrets.get_opt(&secret_name).await? {
+        Some(secret) => secret,
+        None => {
+            let key = random_value();
+            let owner = binding
+                .controller_owner_ref(&())
+                .ok_or_else(|| ApiKeyReconcileError::Message("missing owner reference".into()))?;
+            let secret = Secret {
+                metadata: kube::api::ObjectMeta {
+                    name: Some(secret_name.clone()),
+                    namespace: Some(context.namespace.clone()),
+                    owner_references: Some(vec![owner]),
+                    ..Default::default()
+                },
+                type_: Some("Opaque".into()),
+                data: Some(
+                    [(String::from("API_KEY"), ByteString(key.as_bytes().to_vec()))]
+                        .into_iter()
+                        .collect(),
+                ),
+                ..Default::default()
+            };
+            secrets
+                .patch(
+                    &secret_name,
+                    &PatchParams::apply("pinglow"),
+                    &Patch::Apply(secret),
+                )
+                .await?
+        }
+    };
+    context
+        .state
+        .api_keys
+        .write()
+        .await
+        .retain(|_, credential| credential.binding != binding_name);
+    if let Some(data) = secret.data.and_then(|data| data.get("API_KEY").cloned()) {
+        let key = String::from_utf8_lossy(&data.0).to_string();
+        context.state.api_keys.write().await.insert(
+            key,
+            ApiKeyCredential {
+                binding: binding_name.clone(),
+                role: binding.spec.role.clone(),
+                check_groups: binding.spec.check_groups.clone(),
+                agent_targets: agent_targets.clone(),
+                node_name: binding.annotations().get(NODE_NAME_ANNOTATION).cloned(),
+            },
+        );
+    }
+    Ok(())
+}
+
+async fn remove_api_key(binding: Arc<ApiKeyBinding>, context: &ApiKeyContext) {
+    let binding_name = binding.name_any();
+    let secret_name = secret_name_of(&binding);
+    let secrets = Api::<Secret>::namespaced(context.client.clone(), &context.namespace);
+    let _ = secrets.delete(&secret_name, &Default::default()).await;
+    context
+        .state
+        .api_keys
+        .write()
+        .await
+        .retain(|_, credential| credential.binding != binding_name);
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentEnrollmentRequest {
+    token: String,
+    node_name: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentEnrollmentResponse {
+    api_key: String,
+    allowed_checks: Vec<String>,
+    /// Allowed only because of the node monitoring label, so never run as scripts.
+    collector_only_checks: Vec<String>,
+}
+
+pub(crate) const NODE_NAME_ANNOTATION: &str = "pinglow.io/node-name";
+
+/// What a node agent may receive for a Check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NodeAccess {
+    /// Listed by the administrator in `nodeMonitoring.checks`.
+    Full,
+    /// Allowed only by the node monitoring label: no script and no secrets.
+    CollectorOnly,
+    Denied,
+}
+
+pub(crate) fn node_access(check: &Check, node_name: &str, listed: &[String]) -> NodeAccess {
+    let run_on = check.spec.runOn.as_deref();
+    if run_on != Some(format!("agent/{}", resource_name(node_name)).as_str())
+        && run_on != Some("agent/kube-cluster")
+    {
+        return NodeAccess::Denied;
+    }
+    let name = check.metadata.name.as_deref().unwrap_or_default();
+    if listed.iter().any(|allowed| allowed == name) {
+        return NodeAccess::Full;
+    }
+    let labelled = check
+        .metadata
+        .labels
+        .as_ref()
+        .and_then(|labels| labels.get("pinglow.io/node-monitoring"))
+        .is_some_and(|value| value == "true");
+    if labelled {
+        NodeAccess::CollectorOnly
+    } else {
+        NodeAccess::Denied
+    }
+}
+
+fn review_accepts_audience(status: Option<&TokenReviewStatus>, expected: &str) -> bool {
+    status.is_some_and(|status| {
+        status.authenticated == Some(true)
+            && status
+                .audiences
+                .as_ref()
+                .is_some_and(|audiences| audiences.iter().any(|audience| audience == expected))
+    })
+}
+
+#[derive(Debug)]
+struct ClaimedPod<'a> {
+    name: &'a str,
+    uid: Option<&'a str>,
+}
+
+/// Checks the claims of a token that TokenReview has already verified.
+fn validate_agent_claims<'a>(
+    claims: &'a Value,
+    namespace: &str,
+    service_account: &str,
+    node_name: &str,
+) -> Result<ClaimedPod<'a>, Status> {
+    let claim = |pointer: &str| claims.pointer(pointer).and_then(Value::as_str);
+    let pod_name = claim("/kubernetes.io/pod/name").ok_or(Status::Unauthorized)?;
+    let pod_namespace = claim("/kubernetes.io/namespace")
+        .or_else(|| claim("/kubernetes.io/pod/namespace"))
+        .ok_or(Status::Unauthorized)?;
+    let claimed_node = claim("/kubernetes.io/node/name").ok_or(Status::Unauthorized)?;
+    let claimed_account =
+        claim("/kubernetes.io/serviceaccount/name").ok_or(Status::Unauthorized)?;
+    if pod_namespace != namespace || claimed_account != service_account || claimed_node != node_name
+    {
+        return Err(Status::Forbidden);
+    }
+    Ok(ClaimedPod {
+        name: pod_name,
+        uid: claim("/kubernetes.io/pod/uid"),
+    })
+}
+
+fn validate_agent_pod(
+    pod: &Pod,
+    claimed_uid: Option<&str>,
+    daemonset: &str,
+    node_name: &str,
+) -> Result<(), Status> {
+    let on_node = pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref()) == Some(node_name);
+    let same_pod = pod.metadata.uid.is_none() || pod.metadata.uid.as_deref() == claimed_uid;
+    let from_daemonset = pod
+        .metadata
+        .owner_references
+        .as_ref()
+        .is_some_and(|owners| {
+            owners
+                .iter()
+                .any(|owner| owner.kind == "DaemonSet" && owner.name == daemonset)
+        });
+    if on_node && same_pod && from_daemonset {
+        Ok(())
+    } else {
+        Err(Status::Forbidden)
+    }
+}
+
+#[post("/agent/enroll", data = "<request>")]
+pub async fn agent_enroll(
+    config: &State<PinglowConfig>,
+    request: Json<AgentEnrollmentRequest>,
+) -> Result<Json<AgentEnrollmentResponse>, Status> {
+    if !config.node_monitoring_enabled {
+        return Err(Status::NotFound);
+    }
+
+    let client = Client::try_default()
+        .await
+        .map_err(|_| Status::InternalServerError)?;
+    let review: TokenReview = Api::<TokenReview>::all(client.clone())
+        .create(
+            &Default::default(),
+            &TokenReview {
+                metadata: Default::default(),
+                spec: TokenReviewSpec {
+                    audiences: Some(vec![config.node_enrollment_audience.clone()]),
+                    token: request.token.clone(),
+                },
+                status: None,
+            },
+        )
+        .await
+        .map_err(|_| Status::Unauthorized)?;
+    if !review_accepts_audience(review.status.as_ref(), &config.node_enrollment_audience) {
+        return Err(Status::Unauthorized);
+    }
+
+    let claims = decode_unverified_sa_claims(&request.token).ok_or(Status::Unauthorized)?;
+    let claimed_pod = validate_agent_claims(
+        &claims,
+        &config.node_agent_namespace,
+        &config.node_agent_service_account,
+        &request.node_name,
+    )?;
+
+    let pod_api: Api<Pod> = Api::namespaced(client.clone(), &config.node_agent_namespace);
+    let pod = pod_api
+        .get(claimed_pod.name)
+        .await
+        .map_err(|_| Status::Unauthorized)?;
+    validate_agent_pod(
+        &pod,
+        claimed_pod.uid,
+        &config.node_agent_daemonset,
+        &request.node_name,
+    )?;
+    let node_api: Api<Node> = Api::all(client.clone());
+    node_api
+        .get(&request.node_name)
+        .await
+        .map_err(|_| Status::Forbidden)?;
+
+    let binding_name = format!("pinglow-node-{}", resource_name(&request.node_name));
+    // Never hand a node the key of another node whose name maps to the same target.
+    let binding =
+        Api::<ApiKeyBinding>::namespaced(client.clone(), &config.node_credentials_namespace)
+            .get(&binding_name)
+            .await
+            .map_err(|_| Status::NotFound)?;
+    if binding.annotations().get(NODE_NAME_ANNOTATION) != Some(&request.node_name) {
+        return Err(Status::Forbidden);
+    }
+    let secret_api: Api<Secret> =
+        Api::namespaced(client.clone(), &config.node_credentials_namespace);
+    let secret = secret_api
+        .get(&format!("{binding_name}-api-key"))
+        .await
+        .map_err(|_| Status::NotFound)?;
+    let api_key = secret
+        .data
+        .as_ref()
+        .and_then(|data| data.get("API_KEY"))
+        .map(|value| String::from_utf8_lossy(&value.0).to_string())
+        .ok_or(Status::NotFound)?;
+
+    let checks_api: Api<Check> = Api::namespaced(client.clone(), &config.target_namespace);
+    let mut allowed_checks = Vec::new();
+    let mut collector_only_checks = Vec::new();
+    for check in checks_api
+        .list(&Default::default())
+        .await
+        .map_err(|_| Status::InternalServerError)?
+    {
+        let access = node_access(&check, &request.node_name, &config.node_monitoring_checks);
+        let name = check.metadata.name.unwrap_or_default();
+        match access {
+            NodeAccess::Full => allowed_checks.push(name),
+            NodeAccess::CollectorOnly => {
+                collector_only_checks.push(name.clone());
+                allowed_checks.push(name);
+            }
+            NodeAccess::Denied => {}
+        }
+    }
+    allowed_checks.sort();
+    allowed_checks.dedup();
+    Ok(Json(AgentEnrollmentResponse {
+        api_key,
+        allowed_checks,
+        collector_only_checks,
+    }))
+}
+
+fn decode_unverified_sa_claims(token: &str) -> Option<Value> {
+    let payload = token.split('.').nth(1)?;
+    let decoded = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    serde_json::from_slice(&decoded).ok()
 }
 
 fn api_key_error_policy(
@@ -480,6 +845,7 @@ pub struct OperatorApiKey;
 pub struct AgentApiKey {
     pub binding: String,
     pub targets: Vec<String>,
+    pub node_name: Option<String>,
 }
 
 fn resolve_agent_targets(
@@ -563,6 +929,7 @@ impl<'r> FromRequest<'r> for AgentApiKey {
                 Some(targets) => Outcome::Success(AgentApiKey {
                     binding: credential.binding.clone(),
                     targets: targets.clone(),
+                    node_name: credential.node_name.clone(),
                 }),
                 None => Outcome::Error((Status::Forbidden, ())),
             },
@@ -632,9 +999,10 @@ pub async fn login(
     cookies: &CookieJar<'_>,
 ) -> Result<Redirect, Status> {
     let oidc = state.oidc.as_ref().ok_or(Status::NotFound)?;
-    let discovery = discover(state.inner())
-        .await
-        .map_err(|_| Status::ServiceUnavailable)?;
+    let discovery = discover(state.inner()).await.map_err(|error| {
+        warn!("OIDC discovery failed: {error}");
+        Status::ServiceUnavailable
+    })?;
     let oauth_state = random_value();
     let nonce = random_value();
     let mut connection = state
@@ -676,9 +1044,10 @@ pub async fn callback(
         .await
         .map_err(|_| Status::Unauthorized)?;
     let nonce = nonce.ok_or(Status::Unauthorized)?;
-    let discovery = discover(auth_state.inner())
-        .await
-        .map_err(|_| Status::ServiceUnavailable)?;
+    let discovery = discover(auth_state.inner()).await.map_err(|error| {
+        warn!("OIDC discovery failed: {error}");
+        Status::ServiceUnavailable
+    })?;
     let token: TokenResponse = auth_state
         .http_client
         .post(&discovery.token_endpoint)
@@ -798,6 +1167,124 @@ async fn verify_id_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_access_follows_the_administrator_list_and_label() {
+        let check = |name: &str, run_on: &str, labelled: bool| -> Check {
+            let labels = if labelled {
+                serde_json::json!({ "pinglow.io/node-monitoring": "true" })
+            } else {
+                serde_json::json!({})
+            };
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "pinglow.io/v1alpha1",
+                "kind": "Check",
+                "metadata": { "name": name, "labels": labels },
+                "spec": { "runOn": run_on, "passive": false }
+            }))
+            .unwrap()
+        };
+        let listed = ["listed".to_string()];
+        let access = |check: Check| node_access(&check, "node-a", &listed);
+        assert_eq!(
+            access(check("listed", "agent/node-a", false)),
+            NodeAccess::Full
+        );
+        assert_eq!(
+            access(check("listed", "agent/kube-cluster", false)),
+            NodeAccess::Full
+        );
+        assert_eq!(
+            access(check("auto", "agent/node-a", true)),
+            NodeAccess::CollectorOnly
+        );
+        assert_eq!(
+            access(check("other", "agent/kube-cluster", false)),
+            NodeAccess::Denied
+        );
+        assert_eq!(
+            access(check("listed", "agent/node-b", true)),
+            NodeAccess::Denied
+        );
+    }
+
+    fn agent_claims() -> Value {
+        serde_json::json!({ "kubernetes.io": {
+            "namespace": "pinglow",
+            "pod": { "name": "agent-abc", "uid": "pod-uid" },
+            "node": { "name": "node-a" },
+            "serviceaccount": { "name": "pinglow-node-agent" }
+        }})
+    }
+
+    fn agent_pod() -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {
+                "uid": "pod-uid",
+                "ownerReferences": [{
+                    "apiVersion": "apps/v1", "kind": "DaemonSet",
+                    "name": "pinglow-node-agent", "uid": "daemonset-uid"
+                }]
+            },
+            "spec": { "nodeName": "node-a", "containers": [] }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn enrollment_requires_an_authenticated_token_for_our_audience() {
+        let status = |authenticated, audience: &str| TokenReviewStatus {
+            authenticated: Some(authenticated),
+            audiences: Some(vec![audience.to_string()]),
+            ..Default::default()
+        };
+        assert!(review_accepts_audience(
+            Some(&status(true, "agent")),
+            "agent"
+        ));
+        assert!(!review_accepts_audience(
+            Some(&status(false, "agent")),
+            "agent"
+        ));
+        assert!(!review_accepts_audience(
+            Some(&status(true, "other")),
+            "agent"
+        ));
+        assert!(!review_accepts_audience(None, "agent"));
+    }
+
+    #[test]
+    fn enrollment_rejects_wrong_namespace_service_account_or_node() {
+        let claims = agent_claims();
+        let check = |namespace, account, node| {
+            validate_agent_claims(&claims, namespace, account, node).map(|_| ())
+        };
+        assert_eq!(check("pinglow", "pinglow-node-agent", "node-a"), Ok(()));
+        for (namespace, account, node) in [
+            ("other", "pinglow-node-agent", "node-a"),
+            ("pinglow", "other", "node-a"),
+            ("pinglow", "pinglow-node-agent", "node-b"),
+        ] {
+            assert_eq!(check(namespace, account, node), Err(Status::Forbidden));
+        }
+    }
+
+    #[test]
+    fn enrollment_rejects_a_pod_that_is_not_the_claimed_agent() {
+        let pod = agent_pod();
+        let check = |uid, daemonset, node| validate_agent_pod(&pod, uid, daemonset, node);
+        assert_eq!(
+            check(Some("pod-uid"), "pinglow-node-agent", "node-a"),
+            Ok(())
+        );
+        for (uid, daemonset, node) in [
+            (Some("old-uid"), "pinglow-node-agent", "node-a"),
+            (Some("pod-uid"), "other", "node-a"),
+            (Some("pod-uid"), "pinglow-node-agent", "node-b"),
+        ] {
+            assert_eq!(check(uid, daemonset, node), Err(Status::Forbidden));
+        }
+    }
 
     fn test_claims(additional: Value) -> Claims {
         Claims {
@@ -1027,6 +1514,7 @@ mod tests {
             role: UserRole::Operator,
             check_groups: Some(vec!["home".to_string()]),
             agent_targets: None,
+            node_name: None,
         };
         assert_eq!(credential.binding, "test-binding");
         assert_eq!(credential.role, UserRole::Operator);

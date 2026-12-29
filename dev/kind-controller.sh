@@ -22,12 +22,16 @@ if [[ ! "$USER_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; th
   exit 2
 fi
 
-for command in kind kubectl helm cargo base64; do
+for command in kind kubectl helm cargo rustup base64 docker python3; do
   if ! command -v "$command" >/dev/null 2>&1; then
     echo "Required command not found: $command" >&2
     exit 2
   fi
 done
+if ! command -v cross >/dev/null 2>&1; then
+  echo "Installing cross for local musl builds."
+  cargo install cross --locked
+fi
 
 KUBECONFIG_FILE="$(mktemp)"
 RUNNER_PID=""
@@ -254,53 +258,124 @@ start_port_forward redis 6379 6379
 start_port_forward pinglow-dev-dependencies-timescaledb 5432 5432
 start_port_forward keycloak 8081 8080
 
-echo "Running Pinglow and its check runner locally against Kind context kind-$CLUSTER_NAME."
-echo "Local runner privilege dropping is $RUNNER_DROP_PRIVILEGES."
-echo "Starting the local dev-host agent for the script and built-in collector examples."
-echo "Start the frontend separately with: cd $ROOT_DIR/../pinglow-frontend/client && npm run dev"
+echo "Building local Pinglow images."
+rustup target add x86_64-unknown-linux-musl
+cross build --release --target x86_64-unknown-linux-musl -p pinglow
+cross build --release --target x86_64-unknown-linux-musl -p pinglow-runner
+cross build --release --target x86_64-unknown-linux-musl -p pinglow-agent
+cross build --release --target x86_64-unknown-linux-musl -p pinglow-executor --bin pinglow-check-launcher
 
+build_dev_image() {
+  local name="$1"
+  local dockerfile="$2"
+  local musl_dir="$ROOT_DIR/target/x86_64-unknown-linux-musl/release"
+  docker buildx build \
+    --platform linux/amd64 \
+    --load \
+    --build-context bin_amd64="$musl_dir" \
+    --build-context bin_arm64="$musl_dir" \
+    --build-arg BINARY_NAME="$name" \
+    -t "$name:dev" \
+    -f "$dockerfile" \
+    "$ROOT_DIR"
+  kind load docker-image "$name:dev" --name "$CLUSTER_NAME"
+}
+
+build_dev_image pinglow "$ROOT_DIR/src/pinglow/Dockerfile.multiarch"
+build_dev_image pinglow-runner "$ROOT_DIR/src/pinglow-runner/Dockerfile.multiarch"
+build_dev_image pinglow-agent "$ROOT_DIR/src/pinglow-agent/Dockerfile.multiarch"
+
+kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" create secret generic pinglow-db-credentials \
+  --from-literal=DB_HOST=pinglow-dev-dependencies-timescaledb \
+  --from-literal=DB_USER="$DB_USER" \
+  --from-literal=DB_USER_PASSWORD="$DB_USER_PASSWORD" \
+  --dry-run=client -o yaml | kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" apply -f -
+
+kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" create secret generic pinglow-oidc \
+  --from-literal=OIDC_ISSUER_URL="http://localhost:8081/realms/pinglow" \
+  --from-literal=OIDC_CLIENT_ID=pinglow \
+  --from-literal=OIDC_CLIENT_SECRET=pinglow-dev-secret \
+  --from-literal=OIDC_REDIRECT_URL=http://localhost:5173/api/auth/callback \
+  --from-literal=OIDC_GROUPS_CLAIM=groups \
+  --from-literal=OIDC_COOKIE_SECURE=false \
+  --dry-run=client -o yaml | kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" apply -f -
+
+kubectl --context "kind-$CLUSTER_NAME" create namespace pinglow-dev-runner \
+  --dry-run=client -o yaml | kubectl --context "kind-$CLUSTER_NAME" apply -f -
+RUNNER_REDIS_PASSWORD="$(kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" \
+  get secret pinglow-dev-dependencies-runner-redis-password \
+  -o jsonpath='{.data.REDIS_PASSWORD}' | base64 --decode)"
+kubectl --context "kind-$CLUSTER_NAME" --namespace pinglow-dev-runner \
+  create secret generic pinglow-dev-dependencies-runner-redis-password \
+  --from-literal=REDIS_PASSWORD="$RUNNER_REDIS_PASSWORD" \
+  --dry-run=client -o yaml |
+  kubectl --context "kind-$CLUSTER_NAME" --namespace pinglow-dev-runner apply -f -
+
+kubectl --context "kind-$CLUSTER_NAME" create namespace pinglow-node-credentials \
+  --dry-run=client -o yaml |
+  kubectl --context "kind-$CLUSTER_NAME" apply -f -
+kubectl --context "kind-$CLUSTER_NAME" wait namespace/pinglow-node-credentials \
+  --for=jsonpath='{.status.phase}'=Active \
+  --timeout=30s
+
+helm template pinglow-dev "$ROOT_DIR/charts/pinglow" \
+  --namespace "$NAMESPACE" \
+  --show-only templates/deployment.yaml \
+  --show-only templates/service.yaml \
+  --show-only templates/service-account.yaml \
+  --show-only templates/runner-namespace.yaml \
+  --show-only templates/runner-deployment.yaml \
+  --show-only templates/node-agent.yaml \
+  --set-string pinglow.image.repository=localhost/pinglow \
+  --set-string pinglow.image.tag=dev \
+  --set-string pinglow.image.pullPolicy=Never \
+  --set-string runner.image.repository=localhost/pinglow-runner \
+  --set-string runner.image.tag=dev \
+  --set-string runner.image.pullPolicy=Never \
+  --set-string runner.namespace=pinglow-dev-runner \
+  --set-string runner.redis.secretName=pinglow-dev-dependencies-runner-redis-password \
+  --set-string redis.secretName=pinglow-dev-dependencies \
+  --set-string pinglow.db.secretName=pinglow-db-credentials \
+  --set timescaledb.enabled=false \
+  --set nodeMonitoring.enabled=true \
+  --set nodeMonitoring.credentialsNamespace=pinglow-node-credentials \
+  --set nodeMonitoring.allowInsecureHttp=true \
+  --set-string nodeMonitoring.image.repository=localhost/pinglow-agent \
+  --set-string nodeMonitoring.image.tag=dev \
+  --set-string nodeMonitoring.image.pullPolicy=Never \
+  --set-string nodeMonitoring.collectors[0].type=memory \
+  --set nodeMonitoring.collectors[0].warningPercent=80 \
+  --set nodeMonitoring.collectors[0].criticalPercent=90 \
+  --set-string 'nodeMonitoring.collectors[1].type=disk' \
+  --set-string 'nodeMonitoring.collectors[1].paths[0]=/' \
+  --set 'nodeMonitoring.collectors[1].warningPercent=80' \
+  --set 'nodeMonitoring.collectors[1].criticalPercent=90' \
+  --set-string 'nodeMonitoring.collectors[2].type=load' \
+  --set 'nodeMonitoring.collectors[2].warningLoad=4' \
+  --set 'nodeMonitoring.collectors[2].criticalLoad=8' |
+  kubectl --context "kind-$CLUSTER_NAME" apply -f -
+
+# TODO: this can be improved as soon as we move also the frontend deployment inside the cluster for dev
+# Lets the controller reach Keycloak at the same URL as the browser (dev only).
+kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" \
+  patch deployment pinglow-dev --type=strategic -p '{"spec":{"template":{"spec":{"containers":[{
+    "name":"keycloak-proxy",
+    "image":"alpine/socat:1.8.0.3",
+    "args":["TCP4-LISTEN:8081,bind=127.0.0.1,fork,reuseaddr","TCP4:keycloak:8080"]
+  }]}}}}'
+
+kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" rollout status deployment/pinglow-dev --timeout=5m
+kubectl --context "kind-$CLUSTER_NAME" --namespace pinglow-dev-runner rollout status deployment/pinglow-dev-runner --timeout=5m
+
+start_port_forward pinglow-dev 8000 80
+
+# Agent running on laptop to simulate a monitored host
 cargo build -p pinglow-executor --bin pinglow-check-launcher
-REDIS_USERNAME=pinglow-runner REDIS_PASSWORD="$REDIS_RUNNER_PASSWORD" \
-  cargo run -p pinglow-runner &
-RUNNER_PID=$!
-REDIS_USERNAME=pinglow-controller cargo run -p pinglow &
-CONTROLLER_PID=$!
+kubectl --context "kind-$CLUSTER_NAME" -n "$NAMESPACE" wait --for=create \
+  secret/pinglow-agent-dev-host-api-key --timeout=120s
+kubectl --context "kind-$CLUSTER_NAME" -n "$NAMESPACE" get secret pinglow-agent-dev-host-api-key \
+  -o jsonpath='{.data.API_KEY}' | base64 --decode >"$AGENT_KEY_FILE"
 
-for _ in {1..120}; do
-  if ! kill -0 "$CONTROLLER_PID" 2>/dev/null; then
-    echo "The Pinglow controller exited before its API became ready." >&2
-    exit 1
-  fi
-  if (echo >/dev/tcp/127.0.0.1/8000) >/dev/null 2>&1; then
-    break
-  fi
-  sleep 1
-done
-
-if ! (echo >/dev/tcp/127.0.0.1/8000) >/dev/null 2>&1; then
-  echo "Timed out waiting for the local controller API on port 8000." >&2
-  exit 1
-fi
-
-api_key_data=""
-for _ in {1..120}; do
-  api_key_data="$(kubectl --context "kind-$CLUSTER_NAME" --namespace "$NAMESPACE" \
-    get secret pinglow-agent-dev-host-api-key \
-    -o jsonpath='{.data.API_KEY}' 2>/dev/null || true)"
-  if [[ -n "$api_key_data" ]]; then
-    break
-  fi
-  sleep 1
-done
-
-if [[ -z "$api_key_data" ]]; then
-  echo "Timed out waiting for the dev-host agent API key Secret." >&2
-  exit 1
-fi
-printf '%s' "$api_key_data" | base64 --decode >"$AGENT_KEY_FILE"
-
-AGENT_CHECKS_BASE_PATH="${TMPDIR:-/tmp}/pinglow-dev-agent-checks"
-mkdir -p "$AGENT_CHECKS_BASE_PATH"
 cat >"$AGENT_CONFIG_FILE" <<EOF
 agentId: dev-host
 controllerUrl: http://127.0.0.1:8000
@@ -312,15 +387,18 @@ allowedChecks:
   - pinglow-dev-host-disk
   - pinglow-dev-host-memory
   - pinglow-dev-host-load
-checksBasePath: "$AGENT_CHECKS_BASE_PATH"
-executionTimeoutSeconds: 120
+checksBasePath: "${TMPDIR:-/tmp}/pinglow-dev-agent-checks"
 dropPrivileges: false
 EOF
 cargo run -p pinglow-agent -- "$AGENT_CONFIG_FILE" &
 AGENT_PID=$!
 
+echo "Pinglow controller is exposed at http://127.0.0.1:8000."
+echo "Start the frontend manually outside Kind, for example:"
+echo "  cd $ROOT_DIR/../pinglow-frontend/client && SERVER_URL=http://127.0.0.1:8000 npm run dev"
+
 set +e
-wait -n "$RUNNER_PID" "$CONTROLLER_PID" "$AGENT_PID"
+wait -n "${PORT_FORWARD_PIDS[@]}" "$AGENT_PID"
 status=$?
 set -e
 exit "$status"

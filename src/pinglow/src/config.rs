@@ -4,6 +4,14 @@ use std::env;
 #[derive(Debug, Clone)]
 pub struct PinglowConfig {
     pub target_namespace: String,
+    pub node_credentials_namespace: String,
+    pub node_monitoring_enabled: bool,
+    pub node_agent_namespace: String,
+    pub node_agent_service_account: String,
+    pub node_agent_daemonset: String,
+    pub node_enrollment_audience: String,
+    pub node_monitoring_checks: Vec<String>,
+    pub node_key_ttl_hours: u64,
     pub db: String,
     pub db_host: String,
     pub db_user: String,
@@ -33,6 +41,28 @@ pub struct OidcConfig {
 pub fn get_config_from_env() -> PinglowConfig {
     PinglowConfig {
         target_namespace: env::var("NAMESPACE").unwrap_or("pinglow".to_string()),
+        node_credentials_namespace: env::var("NODE_CREDENTIALS_NAMESPACE")
+            .unwrap_or("pinglow-node-credentials".to_string()),
+        node_monitoring_enabled: env::var("NODE_MONITORING_ENABLED")
+            .map(|value| value == "true")
+            .unwrap_or(false),
+        node_agent_namespace: env::var("NODE_AGENT_NAMESPACE")
+            .unwrap_or("pinglow".to_string()),
+        node_agent_service_account: env::var("NODE_AGENT_SERVICE_ACCOUNT")
+            .unwrap_or("pinglow-node-agent".to_string()),
+        node_agent_daemonset: env::var("NODE_AGENT_DAEMONSET")
+            .unwrap_or("pinglow-node-agent".to_string()),
+        node_enrollment_audience: env::var("NODE_ENROLLMENT_AUDIENCE")
+            .unwrap_or("pinglow-node-agent".to_string()),
+        node_key_ttl_hours: env::var("NODE_KEY_TTL_HOURS")
+            .map(|value| value.parse().expect("NODE_KEY_TTL_HOURS must be an integer"))
+            .unwrap_or(24),
+        node_monitoring_checks: env::var("NODE_MONITORING_CHECKS")
+            .map(|value| {
+                serde_json::from_str(&value)
+                    .expect("NODE_MONITORING_CHECKS must be a JSON array of strings")
+            })
+            .unwrap_or_default(),
         db: env::var("DB").unwrap_or("pinglow".to_string()),
         db_host: env::var("DB_HOST").unwrap_or("localhost".to_string()),
         db_user: env::var("DB_USER").expect("The variable DB_USER must be set"),

@@ -2,6 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
 spec:
   replicas: 1
   selector:
@@ -15,7 +16,13 @@ spec:
       serviceAccountName: {{ .Release.Name }}
       containers:
         - name: {{ .Release.Name }}
-          image: "ghcr.io/sbettid/{{ .Release.Name }}:{{ .Chart.AppVersion }}"
+          image: "{{ .Values.pinglow.image.repository }}:{{ default .Chart.AppVersion .Values.pinglow.image.tag }}"
+          imagePullPolicy: {{ .Values.pinglow.image.pullPolicy }}
+          # Not ready until the API server listens, so a broken rollout is visible.
+          readinessProbe:
+            tcpSocket:
+              port: 8000
+            periodSeconds: 5
           envFrom:
             - secretRef:
                 name: {{ .Values.pinglow.OidcEnvFromSecret }}
@@ -61,10 +68,34 @@ spec:
                value: {{ .Values.redis.streamMaxLen | int64 | quote }}
              - name: REDIS_USERNAME
                value: "pinglow-controller"
+             - name: NAMESPACE
+               value: {{ .Release.Namespace | quote }}
              - name: DB_RETENTION_CHECK_RESULTS
                value: {{ .Values.pinglow.dbRetentionCheckResults | quote }}
              - name: DB_RETENTION_PERF_DATA
                value: {{ .Values.pinglow.dbRetentionPerfData | quote }}
+             {{- if .Values.nodeMonitoring.enabled }}
+             - name: NODE_MONITORING_ENABLED
+               value: "true"
+             - name: NODE_CREDENTIALS_NAMESPACE
+               value: {{ .Values.nodeMonitoring.credentialsNamespace | quote }}
+             - name: NODE_AGENT_NAMESPACE
+               value: {{ default .Release.Namespace .Values.nodeMonitoring.agentNamespace | quote }}
+             - name: NODE_AGENT_SERVICE_ACCOUNT
+               value: "pinglow-node-agent"
+             - name: NODE_AGENT_DAEMONSET
+               value: "pinglow-node-agent"
+             - name: NODE_ENROLLMENT_AUDIENCE
+               value: "pinglow-node-agent"
+             - name: NODE_MONITORING_COLLECTORS
+               value: {{ .Values.nodeMonitoring.collectors | toJson | quote }}
+             - name: NODE_KEY_TTL_HOURS
+               value: {{ .Values.nodeMonitoring.keyTtlHours | quote }}
+             - name: NODE_MONITORING_CHECKS
+               value: {{ .Values.nodeMonitoring.checks | toJson | quote }}
+             - name: NODE_MONITORING_INTERVAL
+               value: {{ .Values.nodeMonitoring.intervalSeconds | quote }}
+             {{- end }}
              {{- if .Values.pinglow.extraCAConfigMap }}
              - name: OIDC_EXTRA_CA_CERT_PATH
                value: /custom-ca/ca.crt

@@ -2,11 +2,19 @@
 
 FROM debian:bookworm-slim
 
-ARG TARGETARCH
 ARG BINARY_NAME
+ARG TARGETARCH
 
-COPY --from=bin_amd64 ${BINARY_NAME} /usr/local/bin/pinglow
-COPY --from=bin_arm64 ${BINARY_NAME} /usr/local/bin/pinglow
+COPY --from=bin_amd64 ${BINARY_NAME} /tmp/amd64/${BINARY_NAME}
+COPY --from=bin_arm64 ${BINARY_NAME} /tmp/arm64/${BINARY_NAME}
+
+RUN case "${TARGETARCH}" in \
+      amd64) binary_dir=/tmp/amd64 ;; \
+      arm64) binary_dir=/tmp/arm64 ;; \
+      *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac && \
+    install -m 755 "$binary_dir/${BINARY_NAME}" /usr/local/bin/pinglow && \
+    rm -rf /tmp/amd64 /tmp/arm64
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
   && rm -rf /var/lib/apt/lists/*

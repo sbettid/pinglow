@@ -10,9 +10,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AgentConfig {
+    /// PEM certificate of a private CA, trusted in addition to the system store.
+    #[serde(default)]
+    extra_ca_cert_file: Option<PathBuf>,
     agent_id: String,
     controller_url: String,
-    api_key_file: PathBuf,
+    api_key_file: Option<PathBuf>,
+    kube_token_file: Option<PathBuf>,
+    node_name: Option<String>,
+    #[serde(default)]
     allowed_checks: Vec<String>,
     checks_base_path: PathBuf,
     #[serde(default = "default_timeout")]
@@ -36,6 +42,15 @@ struct AgentJob {
     target: String,
     expires_at: DateTime<Utc>,
     check: PinglowCheck,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentEnrollment {
+    api_key: String,
+    allowed_checks: Vec<String>,
+    #[serde(default)]
+    collector_only_checks: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -63,24 +78,50 @@ async fn main() -> Result<()> {
         &fs::read(&config_path).with_context(|| format!("reading {}", config_path.display()))?,
     )
     .with_context(|| format!("parsing {}", config_path.display()))?;
+    let mut config = config;
+    if config.node_name.is_none() {
+        config.node_name = std::env::var("PINGLOW_NODE_NAME").ok();
+    }
+    if config.controller_url.is_empty() {
+        config.controller_url = std::env::var("PINGLOW_CONTROLLER_URL").unwrap_or_default();
+    }
+    if config.agent_id.is_empty() {
+        config.agent_id = std::env::var("PINGLOW_NODE_NAME")
+            .map(|name| name.replace('.', "-"))
+            .unwrap_or_else(|_| "node-agent".to_string());
+    }
 
     validate_config(&config)?;
     initialize_check_workspaces(
         &config.checks_base_path.to_string_lossy(),
         config.drop_privileges,
     )?;
-    let api_key = fs::read_to_string(&config.api_key_file)
-        .with_context(|| format!("reading API key file {}", config.api_key_file.display()))?
-        .trim()
-        .to_owned();
+    let client = build_client(config.extra_ca_cert_file.as_deref())?;
+    let base_url = config.controller_url.trim_end_matches('/');
+    let mut collector_only_checks = Vec::new();
+    let (mut api_key, mut allowed_checks) = if let Some(token_file) = &config.kube_token_file {
+        let node_name = config
+            .node_name
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("nodeName is required for Kubernetes enrollment"))?;
+        let enrollment = enroll(&client, base_url, token_file, node_name).await?;
+        collector_only_checks = enrollment.collector_only_checks;
+        (enrollment.api_key, enrollment.allowed_checks)
+    } else {
+        let api_key_file = config
+            .api_key_file
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("apiKeyFile or kubeTokenFile is required"))?;
+        let api_key = fs::read_to_string(api_key_file)
+            .with_context(|| format!("reading {}", api_key_file.display()))?
+            .trim()
+            .to_owned();
+        (api_key, config.allowed_checks.clone())
+    };
     if api_key.is_empty() {
-        bail!("API key file is empty");
+        bail!("Agent API key is empty");
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(45))
-        .build()?;
-    let base_url = config.controller_url.trim_end_matches('/');
     info!("Starting Pinglow agent {}", config.agent_id);
 
     loop {
@@ -93,7 +134,22 @@ async fn main() -> Result<()> {
         let response = match response {
             Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => continue,
             Ok(response) if response.status() == reqwest::StatusCode::UNAUTHORIZED => {
-                bail!("Agent credentials were rejected by the controller")
+                let (Some(token_file), Some(node_name)) =
+                    (&config.kube_token_file, &config.node_name)
+                else {
+                    bail!("Agent credentials were rejected by the controller")
+                };
+                // Node keys are rotated, so fetch the current one.
+                match enroll(&client, base_url, token_file, node_name).await {
+                    Ok(enrollment) => {
+                        api_key = enrollment.api_key;
+                        allowed_checks = enrollment.allowed_checks;
+                        collector_only_checks = enrollment.collector_only_checks;
+                    }
+                    Err(error) => warn!("Could not renew agent credentials: {error:#}"),
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
             }
             Ok(response) if response.status().is_success() => response,
             Ok(response) => {
@@ -119,6 +175,21 @@ async fn main() -> Result<()> {
         let check_name = job.check.check_name.clone();
         let target = job.target.clone();
 
+        if !allowed_checks.contains(&check_name) {
+            if let (Some(token_file), Some(node_name)) =
+                (&config.kube_token_file, &config.node_name)
+            {
+                match enroll(&client, base_url, token_file, node_name).await {
+                    Ok(enrollment) => {
+                        api_key = enrollment.api_key;
+                        allowed_checks = enrollment.allowed_checks;
+                        collector_only_checks = enrollment.collector_only_checks;
+                    }
+                    Err(error) => warn!("Could not refresh allowed checks: {error}"),
+                }
+            }
+        }
+
         let result = if job.expires_at <= Utc::now() {
             AgentResult {
                 target: target.clone(),
@@ -135,11 +206,19 @@ async fn main() -> Result<()> {
                 status: CheckResultStatus::CheckError,
                 timestamp: Utc::now(),
             }
-        } else if !config.allowed_checks.iter().any(|name| name == &check_name) {
+        } else if !allowed_checks.iter().any(|name| name == &check_name) {
             AgentResult {
                 target: target.clone(),
                 check_name,
                 output: "Check is not present in the local agent allowlist".to_owned(),
+                status: CheckResultStatus::CheckError,
+                timestamp: Utc::now(),
+            }
+        } else if job.check.script.is_some() && collector_only_checks.contains(&check_name) {
+            AgentResult {
+                target: target.clone(),
+                check_name,
+                output: "This node check may only use a built-in collector".to_owned(),
                 status: CheckResultStatus::CheckError,
                 timestamp: Utc::now(),
             }
@@ -163,7 +242,22 @@ async fn main() -> Result<()> {
         };
 
         let submit_url = format!("{base_url}/agent/jobs/{}/result", job.id);
-        if let Err(error) = submit_result(&client, &submit_url, &api_key, &result).await {
+        let mut submitted = submit_result(&client, &submit_url, &api_key, &result).await;
+        if submitted.is_err() {
+            if let (Some(token_file), Some(node_name)) =
+                (&config.kube_token_file, &config.node_name)
+            {
+                if let Ok(enrollment) = enroll(&client, base_url, token_file, node_name).await {
+                    if enrollment.api_key != api_key {
+                        api_key = enrollment.api_key;
+                        allowed_checks = enrollment.allowed_checks;
+                        collector_only_checks = enrollment.collector_only_checks;
+                        submitted = submit_result(&client, &submit_url, &api_key, &result).await;
+                    }
+                }
+            }
+        }
+        if let Err(error) = submitted {
             warn!("Could not submit result for job {}: {error}", job.id);
         }
     }
@@ -211,7 +305,10 @@ fn validate_config(config: &AgentConfig) -> Result<()> {
     {
         bail!("agentId must contain only ASCII letters, digits, or hyphens");
     }
-    if config.allowed_checks.is_empty() {
+    if config.kube_token_file.is_none()
+        && config.api_key_file.is_some()
+        && config.allowed_checks.is_empty()
+    {
         bail!("allowedChecks must contain at least one check name");
     }
     if config.execution_timeout_seconds == 0 || config.execution_timeout_seconds > 3600 {
@@ -219,7 +316,11 @@ fn validate_config(config: &AgentConfig) -> Result<()> {
     }
     let url = reqwest::Url::parse(&config.controller_url)?;
     let is_loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    if url.scheme() != "https" && !(url.scheme() == "http" && is_loopback) {
+    let allow_insecure_http = std::env::var("PINGLOW_ALLOW_INSECURE_HTTP")
+        .map(|value| value.eq_ignore_ascii_case("true") || value == "1")
+        .unwrap_or(false);
+    if url.scheme() != "https" && !(url.scheme() == "http" && (is_loopback || allow_insecure_http))
+    {
         bail!("controllerUrl must use HTTPS except for localhost development");
     }
     if !config.drop_privileges && !is_loopback {
@@ -228,15 +329,55 @@ fn validate_config(config: &AgentConfig) -> Result<()> {
     Ok(())
 }
 
+fn build_client(extra_ca_cert_file: Option<&std::path::Path>) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(45));
+    if let Some(path) = extra_ca_cert_file {
+        let pem = fs::read(path)
+            .with_context(|| format!("reading extraCaCertFile {}", path.display()))?;
+        let certificates = reqwest::Certificate::from_pem_bundle(&pem)
+            .with_context(|| format!("parsing extraCaCertFile {}", path.display()))?;
+        if certificates.is_empty() {
+            bail!("extraCaCertFile {} contains no certificate", path.display());
+        }
+        builder = builder.tls_certs_merge(certificates);
+    }
+    Ok(builder.build()?)
+}
+
+async fn enroll(
+    client: &reqwest::Client,
+    base_url: &str,
+    token_file: &std::path::Path,
+    node_name: &str,
+) -> Result<AgentEnrollment> {
+    // Read the token each time, because Kubernetes rotates it.
+    let token = fs::read_to_string(token_file)
+        .with_context(|| format!("reading {}", token_file.display()))?;
+    let enrollment = client
+        .post(format!("{base_url}/agent/enroll"))
+        .json(&serde_json::json!({ "token": token.trim(), "nodeName": node_name }))
+        .send()
+        .await
+        .context("Kubernetes agent enrollment request failed")?
+        .error_for_status()
+        .context("Kubernetes agent enrollment failed")?
+        .json()
+        .await?;
+    Ok(enrollment)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn config(controller_url: &str, drop_privileges: bool) -> AgentConfig {
         AgentConfig {
+            extra_ca_cert_file: None,
             agent_id: "nas".to_owned(),
             controller_url: controller_url.to_owned(),
-            api_key_file: "/tmp/api-key".into(),
+            api_key_file: Some("/tmp/api-key".into()),
+            kube_token_file: None,
+            node_name: None,
             allowed_checks: vec!["disk".to_owned()],
             checks_base_path: "/tmp/checks".into(),
             execution_timeout_seconds: 120,

@@ -27,6 +27,7 @@ pub mod config;
 pub mod controller;
 pub mod db;
 pub mod error;
+pub mod node_monitoring;
 pub mod notifications;
 pub mod results;
 pub mod scheduler;
@@ -39,7 +40,7 @@ pub(crate) fn notification_mute_state(
     now: DateTime<Utc>,
 ) -> Option<bool> {
     match mute_notifications {
-        Some(true) => Some(mute_notifications_until.map_or(true, |until| until > now)),
+        Some(true) => Some(mute_notifications_until.is_none_or(|until| until > now)),
         mute_state => mute_state,
     }
 }

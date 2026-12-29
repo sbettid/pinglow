@@ -55,16 +55,51 @@ pub async fn start_rocket(
         pinglow_config.clone(),
         auth_state.clone(),
     ));
+    if pinglow_config.node_monitoring_enabled
+        && pinglow_config.node_credentials_namespace != pinglow_config.target_namespace
+    {
+        tokio::spawn(auth::reconcile_node_api_keys(
+            pinglow_config.node_credentials_namespace.clone(),
+            auth_state.clone(),
+        ));
+    }
+    let kube_client = kube::Client::try_default().await?;
+    let rocket = build_rocket(
+        pinglow_config,
+        shared_checks,
+        client,
+        auth_state,
+        gateway_state,
+        kube_client,
+    );
+
+    let rocket = rocket.ignite().await?;
+
+    let shutdown = rocket.shutdown();
+
+    Ok((rocket, shutdown))
+}
+
+/// Every state a route asks for must be managed here, or Rocket refuses to start.
+fn build_rocket(
+    pinglow_config: PinglowConfig,
+    shared_checks: SharedPinglowChecks,
+    client: Arc<tokio_postgres::Client>,
+    auth_state: Arc<auth::AuthState>,
+    gateway_state: AgentGatewayState,
+    kube_client: kube::Client,
+) -> Rocket<rocket::Build> {
     let figment = rocket::Config::figment()
         .merge(("address", "0.0.0.0"))
         .merge(("port", 8000));
 
-    let rocket = rocket::custom(figment)
+    rocket::custom(figment)
         .manage(pinglow_config)
         .manage(shared_checks)
         .manage(client)
         .manage(auth_state)
         .manage(gateway_state)
+        .manage(kube_client)
         .mount(
             "/",
             routes![
@@ -80,16 +115,11 @@ pub async fn start_rocket(
                 unmute_check,
                 process_check_result,
                 schedule_now,
+                auth::agent_enroll,
                 agent_next_job,
                 agent_submit_result
             ],
-        );
-
-    let rocket = rocket.ignite().await?;
-
-    let shutdown = rocket.shutdown();
-
-    Ok((rocket, shutdown))
+        )
 }
 
 #[derive(Clone)]
@@ -123,6 +153,8 @@ struct AgentResultPayload {
 async fn agent_next_job(
     agent: AgentApiKey,
     state: &State<AgentGatewayState>,
+    config: &State<PinglowConfig>,
+    client: &State<kube::Client>,
 ) -> Result<Json<AgentJob>, Status> {
     let streams: Vec<(String, String)> = agent
         .targets
@@ -188,7 +220,8 @@ async fn agent_next_job(
             };
 
             if let Some(job) = parse_agent_job(&id, fields, target)? {
-                return with_script(&mut connection, job).await;
+                let job = with_script(&mut connection, job).await?;
+                return Ok(Json(restrict_node_job(job, &agent, config, client).await));
             }
 
             acknowledge_expired_agent_job(&mut connection, stream, &id, target).await?;
@@ -222,7 +255,8 @@ async fn agent_next_job(
                 let (id, fields) = pinglow_common::redis::parse_stream_payload(value)
                     .ok_or(Status::InternalServerError)?;
                 if let Some(job) = parse_agent_job(&id, fields, target)? {
-                    return with_script(&mut connection, job).await;
+                    let job = with_script(&mut connection, job).await?;
+                    return Ok(Json(restrict_node_job(job, &agent, config, client).await));
                 }
 
                 acknowledge_expired_agent_job(&mut connection, stream, &id, target).await?;
@@ -241,14 +275,54 @@ async fn agent_next_job(
 async fn with_script(
     connection: &mut redis::aio::MultiplexedConnection,
     mut job: AgentJob,
-) -> Result<Json<AgentJob>, Status> {
+) -> Result<AgentJob, Status> {
     resolve_script(connection, &mut job.check)
         .await
         .map_err(|error| {
             log::error!("Failed to load the script of job {}: {error}", job.id);
             Status::ServiceUnavailable
         })?;
-    Ok(Json(job))
+    Ok(job)
+}
+
+/// Enforces the node allowlist before a job leaves the controller. Keys that do not
+/// belong to a node agent are not affected: their allowlist lives on their host.
+async fn restrict_node_job(
+    mut job: AgentJob,
+    agent: &AgentApiKey,
+    config: &PinglowConfig,
+    client: &kube::Client,
+) -> AgentJob {
+    let Some(node_name) = agent.node_name.as_deref() else {
+        return job;
+    };
+    let checks: Api<Check> = Api::namespaced(client.clone(), &config.target_namespace);
+    let access = match checks.get_opt(&job.check.check_name).await {
+        Ok(Some(check)) => auth::node_access(&check, node_name, &config.node_monitoring_checks),
+        Ok(None) => auth::NodeAccess::Denied,
+        Err(error) => {
+            log::error!(
+                "Cannot authorize job for Check {}: {error}",
+                job.check.check_name
+            );
+            auth::NodeAccess::Denied
+        }
+    };
+    redact_check(&mut job.check, access);
+    job
+}
+
+/// The job is still delivered, so the agent can report why it did not run.
+fn redact_check(check: &mut PinglowCheck, access: auth::NodeAccess) {
+    if access == auth::NodeAccess::Full {
+        return;
+    }
+    check.script = None;
+    check.script_ref = None;
+    check.secrets = None;
+    if access == auth::NodeAccess::Denied {
+        check.collector = None;
+    }
 }
 
 fn parse_agent_job(
@@ -1574,5 +1648,101 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((jobs, results), (0, 1));
+    }
+}
+
+#[cfg(test)]
+mod node_job_tests {
+    use super::*;
+
+    #[test]
+    fn restricted_node_jobs_carry_no_script_or_secrets() {
+        let check: PinglowCheck = serde_json::from_value(serde_json::json!({
+            "passive": false,
+            "check_name": "c",
+            "script": { "language": "Bash", "content": "true" },
+            "script_ref": "s",
+            "collector": { "type": "memory", "warningPercent": 80.0, "criticalPercent": 90.0 },
+            "secrets": { "TOKEN": "value" },
+            "telegram_channels": []
+        }))
+        .unwrap();
+        let redacted = |access| {
+            let mut check = check.clone();
+            redact_check(&mut check, access);
+            check
+        };
+        assert!(redacted(auth::NodeAccess::Full).secrets.is_some());
+        assert!(redacted(auth::NodeAccess::CollectorOnly).script.is_none());
+        assert!(redacted(auth::NodeAccess::CollectorOnly)
+            .script_ref
+            .is_none());
+        assert!(redacted(auth::NodeAccess::CollectorOnly).secrets.is_none());
+        assert!(redacted(auth::NodeAccess::CollectorOnly)
+            .collector
+            .is_some());
+        assert!(redacted(auth::NodeAccess::Denied).collector.is_none());
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A database client backed by a stub that only completes the handshake.
+    async fn stub_db() -> Arc<tokio_postgres::Client> {
+        let (client_side, mut server_side) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            let mut startup = [0; 512];
+            server_side.read(&mut startup).await.unwrap();
+            // AuthenticationOk followed by ReadyForQuery
+            server_side
+                .write_all(b"R\x00\x00\x00\x08\x00\x00\x00\x00Z\x00\x00\x00\x05I")
+                .await
+                .unwrap();
+            std::future::pending::<()>().await;
+        });
+        let (client, _connection) = tokio_postgres::Config::new()
+            .user("test")
+            .connect_raw(client_side, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        Arc::new(client)
+    }
+
+    #[tokio::test]
+    async fn api_server_has_all_the_state_its_routes_need() {
+        for (key, value) in [
+            ("DB_USER", "test"),
+            ("DB_USER_PASSWORD", "test"),
+            ("REDIS_PASSWORD", "test"),
+        ] {
+            std::env::set_var(key, value);
+        }
+        let config = crate::config::get_config_from_env();
+        let redis = redis::Client::open("redis://127.0.0.1:1").unwrap();
+        let auth_state = auth::AuthState::for_tests(redis.clone());
+        let gateway_state = AgentGatewayState {
+            redis,
+            next_target_index: Arc::new(AtomicUsize::new(0)),
+            stream_max_len: 1,
+        };
+        let kube_client =
+            kube::Client::try_from(kube::Config::new("http://127.0.0.1:1".parse().unwrap()))
+                .unwrap();
+
+        let rocket = build_rocket(
+            config,
+            Default::default(),
+            stub_db().await,
+            auth_state,
+            gateway_state,
+            kube_client,
+        );
+
+        if let Err(error) = rocket.ignite().await {
+            panic!("the API server cannot start: {error:?}");
+        }
     }
 }

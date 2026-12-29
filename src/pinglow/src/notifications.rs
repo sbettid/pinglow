@@ -117,8 +117,8 @@ pub async fn evaluate(
             &[
                 &result.check_name,
                 &status_number,
-                &(failure_count as i32),
-                &(recovery_count as i32),
+                &(failure_count),
+                &(recovery_count),
                 &(persisted_transitions as i32),
                 &persisted_flapping,
                 &persisted_notified,
@@ -126,9 +126,7 @@ pub async fn evaluate(
         )
         .await?;
 
-    if should_notify_recovery {
-        send_check_notification(result, None, http_client).await?;
-    } else if should_notify_failure || should_notify_escalation {
+    if should_notify_recovery || should_notify_failure || should_notify_escalation {
         send_check_notification(result, None, http_client).await?;
     }
     Ok(())

@@ -1,0 +1,155 @@
+{{- if .Values.nodeMonitoring.enabled }}
+{{- $diskPaths := .Values.nodeMonitoring.extraDiskPaths | default list }}
+{{- range .Values.nodeMonitoring.collectors }}
+{{- if eq .type "disk" }}
+{{- $diskPaths = concat $diskPaths .paths }}
+{{- end }}
+{{- end }}
+{{- $diskPaths = uniq $diskPaths }}
+{{- $controllerUrl := .Values.nodeMonitoring.controllerUrl }}
+{{- if not $controllerUrl }}
+{{- if not .Values.nodeMonitoring.allowInsecureHttp }}
+{{- fail "Set nodeMonitoring.controllerUrl to an HTTPS URL, or set nodeMonitoring.allowInsecureHttp=true to use the in-cluster HTTP Service" }}
+{{- end }}
+{{- $controllerUrl = printf "http://%s.%s.svc" .Release.Name .Release.Namespace }}
+{{- end }}
+{{- $agentNamespace := default .Release.Namespace .Values.nodeMonitoring.agentNamespace }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: "pinglow-node-agent"
+  namespace: {{ $agentNamespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pinglow-node-agent
+  namespace: {{ $agentNamespace }}
+data:
+  agent.yaml: |
+    agentId: ""
+    controllerUrl: ""
+    kubeTokenFile: /var/run/secrets/pinglow/tokens/agent
+    checksBasePath: /var/lib/pinglow-agent/checks
+    executionTimeoutSeconds: 120
+    dropPrivileges: true
+    {{- if .Values.nodeMonitoring.extraCAConfigMap }}
+    extraCaCertFile: /custom-ca/ca.crt
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: pinglow-node-agent
+  namespace: {{ $agentNamespace }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pinglow-node-agent
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pinglow-node-agent
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      serviceAccountName: pinglow-node-agent
+      hostPID: false
+      hostNetwork: false
+      # The agent only uses the projected enrollment token.
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+        sysctls:
+          - name: net.ipv4.ping_group_range
+            value: "10000 10001"
+      containers:
+        - name: agent
+          image: "{{ .Values.nodeMonitoring.image.repository }}:{{ default .Chart.AppVersion .Values.nodeMonitoring.image.tag }}"
+          imagePullPolicy: {{ .Values.nodeMonitoring.image.pullPolicy }}
+          command: ["/usr/local/bin/pinglow-agent"]
+          args: ["/etc/pinglow-agent/agent.yaml"]
+          # Root is needed to switch each Check to the pinglow-check user.
+          # KILL lets the agent stop a timed-out Check running as that user.
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 10000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["SETUID", "SETGID", "KILL"]
+          env:
+            - name: PINGLOW_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: PINGLOW_CONTROLLER_URL
+              value: {{ $controllerUrl | quote }}
+            {{- if $diskPaths }}
+            - name: PINGLOW_HOST_ROOT
+              value: /host/root
+            {{- end }}
+            {{- if .Values.nodeMonitoring.allowInsecureHttp }}
+            - name: PINGLOW_ALLOW_INSECURE_HTTP
+              value: "true"
+            {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/pinglow-agent
+              readOnly: true
+            {{- if .Values.nodeMonitoring.extraCAConfigMap }}
+            - name: custom-ca
+              mountPath: /custom-ca
+              readOnly: true
+            {{- end }}
+            - name: enrollment-token
+              mountPath: /var/run/secrets/pinglow/tokens
+              readOnly: true
+            - name: checks
+              mountPath: /var/lib/pinglow-agent/checks
+            {{- range $index, $path := $diskPaths }}
+            - name: host-disk-{{ $index }}
+              mountPath: {{ printf "/host/root%s" (trimSuffix "/" $path) | quote }}
+              readOnly: true
+            {{- end }}
+          resources:
+            {{- toYaml .Values.nodeMonitoring.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: pinglow-node-agent
+        {{- if .Values.nodeMonitoring.extraCAConfigMap }}
+        - name: custom-ca
+          configMap:
+            name: {{ .Values.nodeMonitoring.extraCAConfigMap }}
+        {{- end }}
+        - name: enrollment-token
+          projected:
+            # Readable by the agent only, never by Checks.
+            defaultMode: 0400
+            sources:
+              - serviceAccountToken:
+                  path: agent
+                  expirationSeconds: 3600
+                  audience: "pinglow-node-agent"
+        - name: checks
+          emptyDir: {}
+        {{- range $index, $path := $diskPaths }}
+        - name: host-disk-{{ $index }}
+          hostPath:
+            # An empty directory on the same filesystem: enough to read its
+            # usage, without exposing any node files.
+            path: {{ printf "%s/.pinglow-probe" (trimSuffix "/" $path) | quote }}
+            type: DirectoryOrCreate
+        {{- end }}
+      {{- with .Values.nodeMonitoring.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeMonitoring.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

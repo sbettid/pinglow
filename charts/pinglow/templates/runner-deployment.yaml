@@ -17,9 +17,13 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         fsGroup: 10000
+        sysctls:
+          - name: net.ipv4.ping_group_range
+            value: "10000 10001"
       containers:
         - name: {{ .Release.Name }}-runner
-          image: "ghcr.io/sbettid/{{ .Release.Name }}-runner:{{ .Chart.AppVersion }}"
+          image: "{{ .Values.runner.image.repository }}:{{ default .Chart.AppVersion .Values.runner.image.tag }}"
+          imagePullPolicy: {{ .Values.runner.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -28,6 +32,8 @@ spec:
               add:
                 - SETUID
                 - SETGID
+                # Lets the runner stop a timed-out Check running as another user.
+                - KILL
             readOnlyRootFilesystem: true
             runAsGroup: 10000
             runAsNonRoot: false
