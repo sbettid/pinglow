@@ -94,7 +94,7 @@ pub fn check_stream_for_target(run_on: &str) -> Option<String> {
     if target.is_empty()
         || !target
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.')
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     {
         return None;
     }

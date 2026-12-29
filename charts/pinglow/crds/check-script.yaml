@@ -105,14 +105,14 @@ spec:
                   description: CheckGroup names this API key may access; omitted allows all groups.
                 agent_target:
                   type: string
-                  pattern: "^[A-Za-z0-9.-]+$"
+                  pattern: "^[A-Za-z0-9-]+$"
                   description: Deprecated single-target form. Use agent_targets to authorize one or more remote-agent targets.
                 agent_targets:
                   type: array
                   minItems: 1
                   items:
                     type: string
-                    pattern: "^[A-Za-z0-9.-]+$"
+                    pattern: "^[A-Za-z0-9-]+$"
                   description: |
                     If set, this API key is restricted to these remote-agent targets and cannot be used as a user API key.
               x-kubernetes-validations:
@@ -283,7 +283,7 @@ spec:
                 runOn:
                   type: string
                   default: cluster
-                  pattern: "^(cluster|agent/[A-Za-z0-9.-]+)$"
+                  pattern: "^(cluster|agent/[A-Za-z0-9-]+)$"
                 interval:
                   type: integer
                   description: "Interval at which to run the check, in seconds"

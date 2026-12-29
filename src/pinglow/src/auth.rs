@@ -440,7 +440,8 @@ pub(crate) enum NodeAccess {
 
 pub(crate) fn node_access(check: &Check, node_name: &str, listed: &[String]) -> NodeAccess {
     let run_on = check.spec.runOn.as_deref();
-    if run_on != Some(format!("agent/{node_name}").as_str()) && run_on != Some("agent/kube-cluster")
+    if run_on != Some(format!("agent/{}", resource_name(node_name)).as_str())
+        && run_on != Some("agent/kube-cluster")
     {
         return NodeAccess::Denied;
     }
@@ -582,6 +583,15 @@ pub async fn agent_enroll(
         .map_err(|_| Status::Forbidden)?;
 
     let binding_name = format!("pinglow-node-{}", resource_name(&request.node_name));
+    // Never hand a node the key of another node whose name maps to the same target.
+    let binding =
+        Api::<ApiKeyBinding>::namespaced(client.clone(), &config.node_credentials_namespace)
+            .get(&binding_name)
+            .await
+            .map_err(|_| Status::NotFound)?;
+    if binding.annotations().get(NODE_NAME_ANNOTATION) != Some(&request.node_name) {
+        return Err(Status::Forbidden);
+    }
     let secret_api: Api<Secret> =
         Api::namespaced(client.clone(), &config.node_credentials_namespace);
     let secret = secret_api

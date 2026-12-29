@@ -22,7 +22,7 @@ pub(crate) fn resource_name(node: &str) -> String {
     let mut name = node
         .chars()
         .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '.' {
+            if ch.is_ascii_alphanumeric() || ch == '-' {
                 ch.to_ascii_lowercase()
             } else {
                 '-'
@@ -32,7 +32,18 @@ pub(crate) fn resource_name(node: &str) -> String {
     while name.contains("--") {
         name = name.replace("--", "-");
     }
-    name.trim_matches(|ch| ch == '-' || ch == '.').to_string()
+    name.trim_matches('-').to_string()
+}
+
+/// Targets that more than one node name maps to, such as `a.b` and `a-b`.
+fn shared_targets<'a>(
+    node_names: impl Iterator<Item = &'a str>,
+) -> std::collections::HashSet<String> {
+    let mut seen = std::collections::HashSet::new();
+    node_names
+        .map(resource_name)
+        .filter(|target| !seen.insert(target.clone()))
+        .collect()
 }
 
 fn collector_name(collector: &BuiltinCollector) -> &'static str {
@@ -60,7 +71,7 @@ fn node_check(
             groupRef: Some(group_name.to_string()),
             scriptRef: None,
             collector: Some(collector.clone()),
-            runOn: Some(format!("agent/{node_name}")),
+            runOn: Some(format!("agent/{target}")),
             interval: Some(interval),
             secretRefs: None,
             telegramChannelRefs: None,
@@ -165,7 +176,20 @@ async fn reconcile_once(
     let node_list = nodes.list(&ListParams::default()).await?;
 
     let mut failed = 0;
+    let shared = shared_targets(
+        node_list
+            .items
+            .iter()
+            .filter_map(|node| node.metadata.name.as_deref()),
+    );
     for node in &node_list.items {
+        if let Some(name) = node.metadata.name.as_deref() {
+            if shared.contains(&resource_name(name)) {
+                error!("Node {name} is skipped: another node maps to the same agent target");
+                failed += 1;
+                continue;
+            }
+        }
         if let Err(error) = reconcile_node(client, config, collectors, interval, node).await {
             let name = node.metadata.name.as_deref().unwrap_or("<unnamed>");
             error!("Node monitoring failed for node {name}: {error}");
@@ -209,7 +233,7 @@ async fn reconcile_node(
             secret_name: Some(format!("{binding_name}-api-key")),
             check_groups: None,
             agent_target: None,
-            agent_targets: Some(vec![node_name.clone(), "kube-cluster".to_string()]),
+            agent_targets: Some(vec![target.clone(), "kube-cluster".to_string()]),
         },
     );
     let mut binding = binding;
@@ -283,8 +307,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn node_names_sharing_a_target_are_detected() {
+        let shared = shared_targets(["a.b", "a-b", "c"].into_iter());
+        assert_eq!(shared.into_iter().collect::<Vec<_>>(), ["a-b"]);
+    }
+
+    #[test]
     fn node_names_become_resource_names() {
-        assert_eq!(resource_name("Node_A.example--1."), "node-a.example-1");
+        assert_eq!(resource_name("Node_A.example--1."), "node-a-example-1");
     }
 
     #[test]
