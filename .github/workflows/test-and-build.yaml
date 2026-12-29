@@ -353,6 +353,7 @@ jobs:
       - build
       - docker-runner
       - docker-pinglow
+      - docker-agent
       - deploy
 
     permissions:
