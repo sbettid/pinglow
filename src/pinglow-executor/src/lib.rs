@@ -336,7 +336,8 @@ async fn execute_collector(collector: BuiltinCollector) -> Result<(String, Check
             if paths.iter().any(|path| !path.starts_with('/')) {
                 bail!("Disk collector paths must be absolute");
             }
-            let mounts = read_mounts()?;
+            let host_root = std::env::var("PINGLOW_HOST_ROOT").unwrap_or_default();
+            let mounts = node_mounts(read_mounts()?, &host_root);
             let mut seen = std::collections::HashSet::new();
             let mut metrics = Vec::new();
             let mut summaries = Vec::new();
@@ -733,9 +734,7 @@ fn worst_status(current: CheckResultStatus, next: CheckResultStatus) -> CheckRes
 }
 
 fn memory_usage() -> Result<(f64, f64)> {
-    let proc_root = std::env::var("PINGLOW_HOST_PROC_ROOT").unwrap_or_else(|_| "/proc".to_string());
-    let meminfo = format!("{}/meminfo", proc_root.trim_end_matches('/'));
-    let contents = fs::read_to_string(&meminfo).with_context(|| format!("reading {meminfo}"))?;
+    let contents = fs::read_to_string("/proc/meminfo").context("reading /proc/meminfo")?;
     let values: BTreeMap<_, _> = contents
         .lines()
         .filter_map(|line| {
@@ -758,9 +757,7 @@ fn memory_usage() -> Result<(f64, f64)> {
 }
 
 fn read_load_averages() -> Result<[f64; 3]> {
-    let proc_root = std::env::var("PINGLOW_HOST_PROC_ROOT").unwrap_or_else(|_| "/proc".to_string());
-    let loadavg = format!("{}/loadavg", proc_root.trim_end_matches('/'));
-    let contents = fs::read_to_string(&loadavg).with_context(|| format!("reading {loadavg}"))?;
+    let contents = fs::read_to_string("/proc/loadavg").context("reading /proc/loadavg")?;
     parse_load_averages(&contents)
 }
 
@@ -795,19 +792,27 @@ struct Mount {
     filesystem_type: String,
 }
 
-/// With a host proc mounted, `self` is still this container, so read the mount
-/// table of the host's PID 1 instead.
-fn mountinfo_path(host_proc_root: Option<&str>) -> String {
-    match host_proc_root {
-        Some(root) => format!("{}/1/mountinfo", root.trim_end_matches('/')),
-        None => "/proc/self/mountinfo".to_string(),
+/// Under a host root, keeps only the mounts below it, named by their node paths.
+fn node_mounts(mounts: Vec<Mount>, host_root: &str) -> Vec<Mount> {
+    let host_root = host_root.trim_end_matches('/');
+    if host_root.is_empty() {
+        return mounts;
     }
+    mounts
+        .into_iter()
+        .filter_map(|mut mount| {
+            let path = mount.mount_point.strip_prefix(host_root)?;
+            if !path.is_empty() && !path.starts_with('/') {
+                return None;
+            }
+            mount.mount_point = if path.is_empty() { "/" } else { path }.to_string();
+            Some(mount)
+        })
+        .collect()
 }
 
 fn read_mounts() -> Result<Vec<Mount>> {
-    let mountinfo = mountinfo_path(std::env::var("PINGLOW_HOST_PROC_ROOT").ok().as_deref());
-    let contents = fs::read_to_string(&mountinfo)
-        .with_context(|| format!("reading mount table {mountinfo}"))?;
+    let contents = fs::read_to_string("/proc/self/mountinfo").context("reading mount table")?;
     contents
         .lines()
         .map(|line| {
@@ -1033,12 +1038,22 @@ mod tests {
     }
 
     #[test]
-    fn host_mount_table_is_read_from_host_pid_one() {
-        assert_eq!(mountinfo_path(None), "/proc/self/mountinfo");
-        assert_eq!(
-            mountinfo_path(Some("/host/proc/")),
-            "/host/proc/1/mountinfo"
-        );
+    fn only_probe_mounts_are_reported_under_a_host_root() {
+        let mount = |mount_point: &str| Mount {
+            mount_point: mount_point.to_string(),
+            filesystem_type: "ext4".to_string(),
+        };
+        let mounts = vec![
+            mount("/"),
+            mount("/host/rootfs"),
+            mount("/host/root"),
+            mount("/host/root/var/lib"),
+        ];
+        let paths: Vec<_> = node_mounts(mounts, "/host/root")
+            .into_iter()
+            .map(|mount| mount.mount_point)
+            .collect();
+        assert_eq!(paths, ["/", "/var/lib"]);
     }
 
     #[test]

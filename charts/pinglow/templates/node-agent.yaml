@@ -78,8 +78,6 @@ spec:
             - name: PINGLOW_CONTROLLER_URL
               value: {{ required "nodeMonitoring.controllerUrl must be an HTTPS controller URL for node agents" .Values.nodeMonitoring.controllerUrl | quote }}
             {{- if $diskPaths }}
-            - name: PINGLOW_HOST_PROC_ROOT
-              value: /host/proc
             - name: PINGLOW_HOST_ROOT
               value: /host/root
             {{- end }}
@@ -96,11 +94,6 @@ spec:
               readOnly: true
             - name: checks
               mountPath: /var/lib/pinglow-agent/checks
-            {{- if $diskPaths }}
-            - name: host-proc
-              mountPath: /host/proc
-              readOnly: true
-            {{- end }}
             {{- range $index, $path := $diskPaths }}
             - name: host-disk-{{ $index }}
               mountPath: {{ printf "/host/root%s" (trimSuffix "/" $path) | quote }}
@@ -123,17 +116,13 @@ spec:
                   audience: {{ .Values.nodeMonitoring.enrollmentAudience | quote }}
         - name: checks
           emptyDir: {}
-        {{- if $diskPaths }}
-        - name: host-proc
-          hostPath:
-            path: /proc
-            type: Directory
-        {{- end }}
         {{- range $index, $path := $diskPaths }}
         - name: host-disk-{{ $index }}
           hostPath:
-            path: {{ $path | quote }}
-            type: Directory
+            # An empty directory on the same filesystem: enough to read its
+            # usage, without exposing any node files.
+            path: {{ printf "%s/.pinglow-probe" (trimSuffix "/" $path) | quote }}
+            type: DirectoryOrCreate
         {{- end }}
       {{- with .Values.nodeMonitoring.nodeSelector }}
       nodeSelector:

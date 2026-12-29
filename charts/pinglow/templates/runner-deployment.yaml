@@ -32,6 +32,8 @@ spec:
               add:
                 - SETUID
                 - SETGID
+                # Lets the runner stop a timed-out Check running as another user.
+                - KILL
             readOnlyRootFilesystem: true
             runAsGroup: 10000
             runAsNonRoot: false

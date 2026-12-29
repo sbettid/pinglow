@@ -55,8 +55,14 @@ ServiceAccount tokens or node pods can use pre-generated API credentials.
 | `nodeMonitoring.agentNamespace` | release namespace | Namespace containing the node-agent DaemonSet. |
 | `nodeMonitoring.controllerUrl` | `""` | Controller URL reachable from node pods. Production deployments should use HTTPS. |
 | `nodeMonitoring.allowInsecureHttp` | `false` | Development-only exception for HTTP controller access. |
+<<<<<<< HEAD
 | `nodeMonitoring.collectors` | `[]` | Built-in collector definitions; Supported types: load, memory and disk. the chart reconciles one collector Check per enabled collector and node, with checks being named `<node-name>-<collector>` and being grouped by node. |
 | `nodeMonitoring.extraDiskPaths` | `[]` | Extra node directories to mount for user-created disk Checks. Disk collector paths are mounted automatically. |
+=======
+| `nodeMonitoring.collectors` | `[]` | Built-in collector definitions; Supported types: load, memory and disk. the chart reconciles one collector Check per enabled collector and node, with checks being named <node-name>-<collector> and being grouped by node. |
+| `nodeMonitoring.clusterChecks` | `false` | Lets every node agent claim `agent/kube-cluster` jobs, including their secrets. |
+| `nodeMonitoring.extraDiskPaths` | `[]` | Extra node paths for user-created disk Checks. Only an empty `<path>/.pinglow-probe` directory is mounted for each path (and for disk collector paths); a missing path is created on the node. |
+>>>>>>> security(agent): stop mounting node files and the host /proc
 | `nodeMonitoring.keyTtlHours` | `24` | Age after which a node API key is replaced. `0` disables rotation. |
 | `nodeMonitoring.checks` | `[]` | Exact names of additional user-created Checks to allow on nodes/shared cluster targets; the chart does not create these Checks. |
 | `nodeMonitoring.image.repository` | `ghcr.io/sbettid/pinglow-agent` | Node-agent container repository. |
