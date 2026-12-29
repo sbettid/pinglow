@@ -108,12 +108,18 @@ async fn execute_script(
         )?;
         ensure_success(command, "creating Python virtual environment").await?;
     } else if previous_requirements_hash.as_deref() != Some(requirements_hash.as_str()) {
-        let command = check_command(
-            &sandbox,
-            "python3",
-            python_venv_clear_args(&venv_path, &python_requirements),
-        )?;
-        ensure_success(command, "creating Python virtual environment").await?;
+        let has_pip = venv_path.join("bin/pip").is_file();
+        // Recreate only to remove pip when it is no longer needed, or to add it.
+        if (python_requirements.is_empty() && has_pip)
+            || (!python_requirements.is_empty() && !has_pip)
+        {
+            let command = check_command(
+                &sandbox,
+                "python3",
+                python_venv_clear_args(&venv_path, &python_requirements),
+            )?;
+            ensure_success(command, "creating Python virtual environment").await?;
+        }
     }
 
     if !python_requirements.is_empty()
