@@ -83,7 +83,7 @@ def dependency_updates(pr):
 
 def is_renovate(pr):
     author = pr.get("author", {}).get("login", "").casefold()
-    return author.startswith("renovate")
+    return author.removeprefix("app/").startswith("renovate")
 
 
 def main(output_path):
