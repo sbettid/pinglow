@@ -115,9 +115,6 @@ nodeMonitoring:
   #     warningLoad: 4                  # absolute load average, not a percentage
   #     criticalLoad: 8                 # tune to the node's CPU count
   collectors: []
-  # Let node agents claim agent/kube-cluster jobs. Every node can then receive
-  # those Checks, including their secrets.
-  clusterChecks: false
   # Node directories to mount for disk Checks you create yourself. The paths of
   # disk collectors above are mounted automatically.
   extraDiskPaths: []
