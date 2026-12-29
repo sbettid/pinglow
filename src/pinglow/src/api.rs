@@ -58,7 +58,7 @@ pub async fn start_rocket(
     if pinglow_config.node_monitoring_enabled
         && pinglow_config.node_credentials_namespace != pinglow_config.target_namespace
     {
-        tokio::spawn(auth::reconcile_api_keys_in_namespace(
+        tokio::spawn(auth::reconcile_node_api_keys(
             pinglow_config.node_credentials_namespace.clone(),
             auth_state.clone(),
         ));

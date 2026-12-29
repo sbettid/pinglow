@@ -158,6 +158,7 @@ fn build_oidc_http_client(
 
 #[derive(Clone)]
 struct ApiKeyContext {
+    use_finalizer: bool,
     client: Client,
     state: Arc<AuthState>,
     namespace: String,
@@ -177,12 +178,75 @@ pub async fn reconcile_api_keys(
     config: PinglowConfig,
     state: Arc<AuthState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    reconcile_api_keys_in_namespace(config.target_namespace, state).await
+    run_api_key_controller(config.target_namespace, state, true).await
 }
 
-pub async fn reconcile_api_keys_in_namespace(
+/// Keys of node agents. Their bindings carry no finalizer: Helm deletes their
+/// namespace while removing the controller, which would leave it Terminating.
+pub async fn reconcile_node_api_keys(
     namespace: String,
     state: Arc<AuthState>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    tokio::spawn(evict_deleted_keys(namespace.clone(), state.clone()));
+    run_api_key_controller(namespace, state, false).await
+}
+
+/// Revokes cached keys whose binding is gone.
+async fn evict_deleted_keys(namespace: String, state: Arc<AuthState>) {
+    use kube::runtime::WatchStreamExt;
+    let client = match Client::try_default().await {
+        Ok(client) => client,
+        Err(error) => {
+            warn!("Cannot watch node bindings: {error}");
+            return;
+        }
+    };
+    let bindings = Api::<ApiKeyBinding>::namespaced(client, &namespace);
+    let mut listed = std::collections::HashSet::new();
+    watcher(bindings, watcher::Config::default())
+        .default_backoff()
+        .for_each(|event| {
+            let gone = match event {
+                Ok(watcher::Event::Delete(binding)) => Some((binding.name_any(), false)),
+                Ok(watcher::Event::Init) => {
+                    listed.clear();
+                    None
+                }
+                Ok(watcher::Event::InitApply(binding)) => {
+                    listed.insert(binding.name_any());
+                    None
+                }
+                // Catches deletions missed while the watch was interrupted.
+                Ok(watcher::Event::InitDone) => Some((String::new(), true)),
+                Ok(watcher::Event::Apply(_)) => None,
+                Err(error) => {
+                    warn!("Node binding watch error: {error}");
+                    None
+                }
+            };
+            let listed = listed.clone();
+            let state = state.clone();
+            async move {
+                let Some((name, relisted)) = gone else {
+                    return;
+                };
+                state.api_keys.write().await.retain(|_, credential| {
+                    credential.node_name.is_none()
+                        || if relisted {
+                            listed.contains(&credential.binding)
+                        } else {
+                            credential.binding != name
+                        }
+                });
+            }
+        })
+        .await;
+}
+
+async fn run_api_key_controller(
+    namespace: String,
+    state: Arc<AuthState>,
+    use_finalizer: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let client = Client::try_default().await?;
     let bindings = Api::<ApiKeyBinding>::namespaced(client.clone(), &namespace);
@@ -190,6 +254,7 @@ pub async fn reconcile_api_keys_in_namespace(
         client,
         state,
         namespace,
+        use_finalizer,
     });
     let secrets = Api::<Secret>::namespaced(context.client.clone(), &context.namespace);
     Controller::new(bindings, watcher::Config::default())
@@ -205,115 +270,144 @@ pub async fn reconcile_api_keys_in_namespace(
     Ok(())
 }
 
+const API_KEY_FINALIZER: &str = "pinglow.io/api-key-finalizer";
+
 async fn reconcile_api_key(
     binding: Arc<ApiKeyBinding>,
     context: Arc<ApiKeyContext>,
 ) -> Result<Action, ApiKeyReconcileError> {
     let binding_api = Api::<ApiKeyBinding>::namespaced(context.client.clone(), &context.namespace);
-    let binding_name = binding.name_any();
-    let agent_targets = resolve_agent_targets(
-        binding.spec.agent_target.as_deref(),
-        binding.spec.agent_targets.as_deref(),
-    )
-    .map_err(ApiKeyReconcileError::Message)?;
-    let secret_name = binding
-        .spec
-        .secret_name
-        .clone()
-        .unwrap_or_else(|| format!("{binding_name}-api-key"));
-    finalizer(
-        &binding_api,
-        "pinglow.io/api-key-finalizer",
-        binding,
-        |event| {
-            let context = context.clone();
-            async move {
-                match event {
-                    Event::Apply(binding) => {
-                        let secrets =
-                            Api::<Secret>::namespaced(context.client.clone(), &context.namespace);
-                        let secret = match secrets.get_opt(&secret_name).await? {
-                            Some(secret) => secret,
-                            None => {
-                                let key = random_value();
-                                let owner = binding.controller_owner_ref(&()).ok_or_else(|| {
-                                    ApiKeyReconcileError::Message("missing owner reference".into())
-                                })?;
-                                let secret = Secret {
-                                    metadata: kube::api::ObjectMeta {
-                                        name: Some(secret_name.clone()),
-                                        namespace: Some(context.namespace.clone()),
-                                        owner_references: Some(vec![owner]),
-                                        ..Default::default()
-                                    },
-                                    type_: Some("Opaque".into()),
-                                    data: Some(
-                                        [(
-                                            String::from("API_KEY"),
-                                            ByteString(key.as_bytes().to_vec()),
-                                        )]
-                                        .into_iter()
-                                        .collect(),
-                                    ),
-                                    ..Default::default()
-                                };
-                                secrets
-                                    .patch(
-                                        &secret_name,
-                                        &PatchParams::apply("pinglow"),
-                                        &Patch::Apply(secret),
-                                    )
-                                    .await?
-                            }
-                        };
-                        context
-                            .state
-                            .api_keys
-                            .write()
-                            .await
-                            .retain(|_, credential| credential.binding != binding_name);
-                        if let Some(data) =
-                            secret.data.and_then(|data| data.get("API_KEY").cloned())
-                        {
-                            let key = String::from_utf8_lossy(&data.0).to_string();
-                            context.state.api_keys.write().await.insert(
-                                key,
-                                ApiKeyCredential {
-                                    binding: binding_name.clone(),
-                                    role: binding.spec.role.clone(),
-                                    check_groups: binding.spec.check_groups.clone(),
-                                    agent_targets: agent_targets.clone(),
-                                    node_name: binding
-                                        .annotations()
-                                        .get(NODE_NAME_ANNOTATION)
-                                        .cloned(),
-                                },
-                            );
-                        }
-                        Ok(Action::await_change())
-                    }
-                    Event::Cleanup(_) => {
-                        let secrets =
-                            Api::<Secret>::namespaced(context.client.clone(), &context.namespace);
-                        let _ = secrets.delete(&secret_name, &Default::default()).await;
-                        context
-                            .state
-                            .api_keys
-                            .write()
-                            .await
-                            .retain(|_, credential| credential.binding != binding_name);
-                        Ok(Action::await_change())
-                    }
-                }
+    if !context.use_finalizer {
+        // Bindings created by earlier builds still have the finalizer.
+        if binding
+            .finalizers()
+            .iter()
+            .any(|name| name == API_KEY_FINALIZER)
+        {
+            let others: Vec<_> = binding
+                .finalizers()
+                .iter()
+                .filter(|name| *name != API_KEY_FINALIZER)
+                .collect();
+            let patch = serde_json::json!({ "metadata": {
+                "finalizers": others,
+                "resourceVersion": binding.resource_version()
+            }});
+            binding_api
+                .patch(
+                    &binding.name_any(),
+                    &PatchParams::default(),
+                    &Patch::Merge(patch),
+                )
+                .await?;
+        }
+        if binding.metadata.deletion_timestamp.is_none() {
+            apply_api_key(binding, &context).await?;
+        }
+        return Ok(Action::await_change());
+    }
+    finalizer(&binding_api, API_KEY_FINALIZER, binding, |event| {
+        let context = context.clone();
+        async move {
+            match event {
+                Event::Apply(binding) => apply_api_key(binding, &context).await?,
+                Event::Cleanup(binding) => remove_api_key(binding, &context).await,
             }
-        },
-    )
+            Ok::<_, ApiKeyReconcileError>(Action::await_change())
+        }
+    })
     .await
     .map_err(
         |error: kube::runtime::finalizer::Error<ApiKeyReconcileError>| {
             ApiKeyReconcileError::Finalizer(error.to_string())
         },
     )
+}
+
+fn secret_name_of(binding: &ApiKeyBinding) -> String {
+    binding
+        .spec
+        .secret_name
+        .clone()
+        .unwrap_or_else(|| format!("{}-api-key", binding.name_any()))
+}
+
+async fn apply_api_key(
+    binding: Arc<ApiKeyBinding>,
+    context: &ApiKeyContext,
+) -> Result<(), ApiKeyReconcileError> {
+    let binding_name = binding.name_any();
+    let agent_targets = resolve_agent_targets(
+        binding.spec.agent_target.as_deref(),
+        binding.spec.agent_targets.as_deref(),
+    )
+    .map_err(ApiKeyReconcileError::Message)?;
+    let secret_name = secret_name_of(&binding);
+    let secrets = Api::<Secret>::namespaced(context.client.clone(), &context.namespace);
+    let secret = match secrets.get_opt(&secret_name).await? {
+        Some(secret) => secret,
+        None => {
+            let key = random_value();
+            let owner = binding
+                .controller_owner_ref(&())
+                .ok_or_else(|| ApiKeyReconcileError::Message("missing owner reference".into()))?;
+            let secret = Secret {
+                metadata: kube::api::ObjectMeta {
+                    name: Some(secret_name.clone()),
+                    namespace: Some(context.namespace.clone()),
+                    owner_references: Some(vec![owner]),
+                    ..Default::default()
+                },
+                type_: Some("Opaque".into()),
+                data: Some(
+                    [(String::from("API_KEY"), ByteString(key.as_bytes().to_vec()))]
+                        .into_iter()
+                        .collect(),
+                ),
+                ..Default::default()
+            };
+            secrets
+                .patch(
+                    &secret_name,
+                    &PatchParams::apply("pinglow"),
+                    &Patch::Apply(secret),
+                )
+                .await?
+        }
+    };
+    context
+        .state
+        .api_keys
+        .write()
+        .await
+        .retain(|_, credential| credential.binding != binding_name);
+    if let Some(data) = secret.data.and_then(|data| data.get("API_KEY").cloned()) {
+        let key = String::from_utf8_lossy(&data.0).to_string();
+        context.state.api_keys.write().await.insert(
+            key,
+            ApiKeyCredential {
+                binding: binding_name.clone(),
+                role: binding.spec.role.clone(),
+                check_groups: binding.spec.check_groups.clone(),
+                agent_targets: agent_targets.clone(),
+                node_name: binding.annotations().get(NODE_NAME_ANNOTATION).cloned(),
+            },
+        );
+    }
+    Ok(())
+}
+
+async fn remove_api_key(binding: Arc<ApiKeyBinding>, context: &ApiKeyContext) {
+    let binding_name = binding.name_any();
+    let secret_name = secret_name_of(&binding);
+    let secrets = Api::<Secret>::namespaced(context.client.clone(), &context.namespace);
+    let _ = secrets.delete(&secret_name, &Default::default()).await;
+    context
+        .state
+        .api_keys
+        .write()
+        .await
+        .retain(|_, credential| credential.binding != binding_name);
 }
 
 #[derive(Debug, Deserialize)]
