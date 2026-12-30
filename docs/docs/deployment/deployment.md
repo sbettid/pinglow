@@ -149,6 +149,22 @@ Helm installs the CRDs contained in the chart's `crds/` directory on the first i
 kubectl apply -f charts/pinglow/crds/
 ```
 
+### Failure threshold default
+
+The default of `notificationFailureThreshold` changed from `3` to `1`. Checks
+created with the previous CRD may still have `3` stored. After updating the CRDs,
+list the values:
+
+```bash
+kubectl get checks.pinglow.io -n pinglow -o custom-columns=NAME:.metadata.name,THRESHOLD:.spec.notificationFailureThreshold
+```
+
+To apply the new default to a Check, remove the stored value:
+
+```bash
+kubectl patch checks.pinglow.io <name> -n pinglow --type=merge -p '{"spec":{"notificationFailureThreshold":null}}'
+```
+
 ## Data Retention Configuration
 
 Pinglow stores check results and performance data in TimescaleDB hypertables with automatic data retention policies. You can configure separate retention periods for each table using Helm values:
