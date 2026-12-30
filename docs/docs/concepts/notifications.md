@@ -48,46 +48,54 @@ alerting. The policy is configurable per Check:
 
 ```yaml
 spec:
-  notificationFailureThreshold: 3
+  notificationFailureThreshold: 1
   notificationRecoveryThreshold: 1
   notificationFlappingThreshold: 3
 ```
 
 - `notificationFailureThreshold` is the number of consecutive non-OK,
-  non-Pending results required before the first failure notification.
+  non-Pending, non-Stale results required before the first failure notification.
 - `notificationRecoveryThreshold` is the number of consecutive OK results
   required before a recovery notification.
 - `notificationFlappingThreshold` is the number of consecutive status
   transitions that cause notifications to be suppressed for flapping.
 
-The defaults are `3`, `1`, and `3`. Flapping is counted as consecutive status
+The defaults are `1`, `1`, and `3`. Flapping is counted as consecutive status
 changes; it is intentionally independent of check interval, so short and long
 interval checks can use the same policy. Pending results do not count as
 failure confirmations or status transitions.
 
 An unchanged failure is not sent again. A meaningful escalation can notify
-even after a failure was already confirmed. Once flapping is detected,
-notifications remain suppressed until the Check is stable again; recovery is
-then reported if recovery confirmation is satisfied.
+even after a failure was already confirmed.
+
+When flapping is detected, one message marked `FLAPPING` is sent and further
+notifications are paused until the check settles. A failure settles when the
+same status is received twice in a row, and is then notified once it reaches the
+failure threshold. An OK settles when it has been received at least twice in a
+row and reaches the recovery threshold, and is then reported as a recovery.
+Stale notifications are not paused.
 
 ## Stale checks
 
 If an active or passive Check configured with an interval has no result within
 the interval plus `STALE_CHECK_GRACE_SECONDS` (60 seconds by default), it is
-shown and evaluated as `Stale`. Never-run checks use their resource creation
-time as the baseline. Stale transitions use the same notification policy and
-may recover when a fresh result arrives.
+shown as `Stale`. Never-run checks use their resource creation time as the
+baseline.
 
-## Muting/Unmuting notifications
+Stale notifications have their own threshold, independent of the failure one:
 
-Sometimes we would like to avoid notifications for a specific check for a certain period.
+```yaml
+spec:
+  notificationStaleThreshold: 1
+```
 
-For this reason, Pinglow allows to mute/unmute notifications.
+It is the number of intervals without a result (after the grace period) before
+a notification is sent, once per stale period. The default is `1`. With
+`interval: 300` and a threshold of `3`, the notification is sent after 960
+seconds of silence, checked every 60 seconds.
 
-This is possible by setting the corresponding `muteNotifications` attribute (`true`/`false`) in the `Check` definition.
-Furthermore, the `muteNotificationsUntil` attribute allow to specify until which date the notifications should be muted.
-Note that not specifying it will mute notificatons for that check until they are explicitly removed.
-After the specified time passes, notifications resume automatically, even if `muteNotifications` remains `true` in the Check definition.
-
-Of course, muting notifications by modifiying the corresponding object in Kubernetes is not always the most comfortable way and, 
-for this reason, this option is also available through the dedicated [RestAPI](/docs/restapi#operation/process_check_result).
+A non-OK result following a notified stale period is notified immediately. An
+OK result is reported as a recovery, according to
+`notificationRecoveryThreshold`. Stale transitions do not count towards
+flapping, and flapping does not suppress stale notifications or the first
+result after them.

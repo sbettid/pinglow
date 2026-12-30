@@ -178,10 +178,16 @@ pub struct NotificationPolicy {
     pub recovery_threshold: u64,
     #[serde(default = "default_notification_flapping_threshold")]
     pub flapping_threshold: u64,
+    #[serde(default = "default_notification_stale_threshold")]
+    pub stale_threshold: u64,
+}
+
+fn default_notification_stale_threshold() -> u64 {
+    1
 }
 
 fn default_notification_failure_threshold() -> u64 {
-    3
+    1
 }
 
 fn default_notification_recovery_threshold() -> u64 {
@@ -198,11 +204,12 @@ impl Default for NotificationPolicy {
             failure_threshold: default_notification_failure_threshold(),
             recovery_threshold: default_notification_recovery_threshold(),
             flapping_threshold: default_notification_flapping_threshold(),
+            stale_threshold: default_notification_stale_threshold(),
         }
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckResult {
     pub check_name: String,
     pub output: String,
@@ -425,8 +432,40 @@ impl Ord for ScheduledCheck {
     }
 }
 
+/// Number of whole check intervals without a result, after the grace period.
+/// It is at least 1 exactly when `is_check_stale` is true.
+pub fn missed_intervals(
+    last_result_at: Option<DateTime<Utc>>,
+    created_at: Option<DateTime<Utc>>,
+    interval: Option<u64>,
+    grace_seconds: u64,
+    now: DateTime<Utc>,
+) -> u64 {
+    let Some(interval) = interval.filter(|interval| *interval > 0) else {
+        return 0;
+    };
+
+    let baseline = last_result_at.or(created_at).unwrap_or(now);
+    let silence = now.signed_duration_since(baseline).num_seconds().max(0) as u64;
+    silence.saturating_sub(grace_seconds) / interval
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missed_intervals_counts_whole_intervals_after_grace() {
+        let now = chrono::Utc::now();
+        let missed = |silence| {
+            let last = now - chrono::Duration::seconds(silence);
+            super::missed_intervals(Some(last), None, Some(300), 60, now)
+        };
+
+        assert_eq!(missed(359), 0);
+        assert_eq!(missed(360), 1);
+        assert_eq!(missed(959), 2);
+        assert_eq!(missed(960), 3);
+    }
+
     use super::*;
 
     #[test]

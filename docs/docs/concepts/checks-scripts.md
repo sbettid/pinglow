@@ -67,6 +67,13 @@ spec:
 
 The exit code of the script is used as the check result: exiting with `2`, as above, marks the check as critical, while a script that exits normally (`0`) is reported as okay.
 
+## Scheduling
+
+An active Check runs every `interval` seconds. When the controller starts, the
+first run is planned from the last stored result: overdue Checks, and Checks
+without any stored result, run right away, while the others wait for the rest of
+their interval.
+
 ## Built-in collectors
 
 Collectors use the same Check scheduling and result pipeline as scripts, but are configured directly on the Check and do not need a `Script` resource. Exactly one of `scriptRef` or `collector` must be set on an active Check.

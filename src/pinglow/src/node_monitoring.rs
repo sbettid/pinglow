@@ -78,6 +78,7 @@ fn node_check(
             muteNotifications: None,
             muteNotificationsUntil: None,
             notificationFailureThreshold: None,
+            notificationStaleThreshold: None,
             notificationRecoveryThreshold: None,
             notificationFlappingThreshold: None,
             passive: false,
