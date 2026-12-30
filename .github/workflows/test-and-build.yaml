@@ -397,7 +397,6 @@ jobs:
 
           chart = Path("charts/pinglow/Chart.yaml")
           text = chart.read_text()
-          text = re.sub(r'(?m)^version: .+$', f'version: {version}', text, count=1)
           text = re.sub(r'(?m)^appVersion: ".+"$', f'appVersion: "v{version}"', text, count=1)
           chart.write_text(text)
           PY
