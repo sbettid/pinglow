@@ -35,7 +35,7 @@ pub async fn evaluate(
         flapping: row.as_ref().is_some_and(|row| row.get("flapping")),
         notified: row.as_ref().is_some_and(|row| row.get("notified")),
     };
-    let (next, notify) = decide(previous, &result.status, &policy);
+    let (next, alert) = decide(previous, &result.status, &policy);
     let status_number = result.status.to_number();
 
     db_client
@@ -57,8 +57,17 @@ pub async fn evaluate(
         )
         .await?;
 
-    if notify {
-        send_check_notification(result, None, http_client).await?;
+    match alert {
+        Some(Alert::Status) => send_check_notification(result, None, http_client).await?,
+        Some(Alert::Flapping) => {
+            let mut flapping = result.clone();
+            flapping.output = format!(
+                "FLAPPING: notifications are paused until the check settles.\n{}",
+                result.output
+            );
+            send_check_notification(&flapping, None, http_client).await?
+        }
+        None => {}
     }
     Ok(())
 }
@@ -73,12 +82,20 @@ struct NotificationState {
     notified: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Alert {
+    /// Report the current status of the check
+    Status,
+    /// Tell once that notifications are paused because the check is flapping
+    Flapping,
+}
+
 /// Returns the state to persist and whether a notification has to be sent
 fn decide(
     previous: NotificationState,
     result_status: &CheckResultStatus,
     policy: &NotificationPolicy,
-) -> (NotificationState, bool) {
+) -> (NotificationState, Option<Alert>) {
     let NotificationState {
         status: previous_status,
         failure_count,
@@ -109,11 +126,6 @@ fn decide(
     } else {
         0
     };
-    // Flapping lasts until the same status is received twice in a row
-    let stable = previous_status == Some(status_number);
-    let was_flapping = flapping;
-    let flapping = !stable && (flapping || transitions as u64 >= policy.flapping_threshold);
-
     // Stale has its own threshold and does not count as a failure
     let (failure_count, recovery_count) = if stale {
         (0, 0)
@@ -144,6 +156,16 @@ fn decide(
         (0, 0)
     };
 
+    // Flapping ends once a status repeats. An OK also has to be confirmed by the
+    // recovery threshold, so that the end of the flapping is always reported
+    let settled = previous_status == Some(status_number)
+        && !matches!(result_status, CheckResultStatus::Pending)
+        && (!matches!(result_status, CheckResultStatus::Ok)
+            || recovery_count as u64 >= policy.recovery_threshold);
+    let was_flapping = flapping;
+    let flapping = !settled && (flapping || transitions as u64 >= policy.flapping_threshold);
+    let flapping_started = flapping && !was_flapping;
+
     // stale.rs only reports Stale once its threshold is reached, once per period
     let should_notify_stale = stale;
     // A bad result following a notified stale period is always news
@@ -160,13 +182,14 @@ fn decide(
         || should_notify_after_stale
         || should_notify_failure
         || should_notify_escalation;
-    // A single OK does not end flapping, so its recovery has to wait
+    // While flapping, a recovery is only reported once it has settled
     let should_notify_recovery = matches!(result_status, CheckResultStatus::Ok)
         && recovery_count as u64 >= policy.recovery_threshold
-        && ((notified && !flapping) || (was_flapping && stable));
+        && ((notified && !flapping) || (was_flapping && settled));
+    // After the flapping message, a failure that persists has to be sent again
     let persisted_notified = if notify_bad {
         true
-    } else if should_notify_recovery {
+    } else if should_notify_recovery || flapping_started {
         false
     } else {
         notified
@@ -180,7 +203,14 @@ fn decide(
         flapping,
         notified: persisted_notified,
     };
-    (next, notify_bad || should_notify_recovery)
+    let alert = if notify_bad || should_notify_recovery {
+        Some(Alert::Status)
+    } else if flapping_started {
+        Some(Alert::Flapping)
+    } else {
+        None
+    };
+    (next, alert)
 }
 
 fn status_severity(status: i16) -> i16 {
@@ -197,89 +227,120 @@ fn status_severity(status: i16) -> i16 {
 mod tests {
     use pinglow_common::{CheckResultStatus, NotificationPolicy};
 
-    use super::{decide, status_severity, NotificationState};
-    use CheckResultStatus::{Critical, Ok, Stale};
+    use super::{decide, status_severity, Alert, NotificationState};
+    use CheckResultStatus::{Critical, Ok, Pending, Stale, Warning};
 
-    /// Feeds the statuses in order and returns which of them were notified
-    fn notifications(statuses: &[CheckResultStatus]) -> Vec<bool> {
+    /// Feeds the statuses in order, one character per result:
+    /// `N` status notification, `F` flapping notification, `.` nothing
+    fn run(failure: u64, recovery: u64, flapping: u64, statuses: &[CheckResultStatus]) -> String {
         let policy = NotificationPolicy {
-            failure_threshold: 3,
+            failure_threshold: failure,
+            recovery_threshold: recovery,
+            flapping_threshold: flapping,
             ..NotificationPolicy::default()
         };
         let mut state = NotificationState::default();
         statuses
             .iter()
             .map(|status| {
-                let (next, notify) = decide(state, status, &policy);
+                let (next, alert) = decide(state, status, &policy);
                 state = next;
-                notify
+                match alert {
+                    Some(Alert::Status) => 'N',
+                    Some(Alert::Flapping) => 'F',
+                    None => '.',
+                }
             })
             .collect()
     }
 
     #[test]
-    fn stale_is_notified_without_waiting_for_the_failure_threshold() {
-        assert_eq!(notifications(&[Ok, Stale, Ok]), [false, true, true]);
+    fn alternating_results_notify_flapping_once_then_stay_quiet() {
+        let statuses = [Ok, Critical, Ok, Critical, Ok, Critical, Ok, Critical];
+        assert_eq!(run(1, 1, 3, &statuses), ".NNF....");
     }
 
     #[test]
-    fn bad_result_after_stale_is_notified_once() {
-        assert_eq!(
-            notifications(&[Ok, Stale, Critical, Critical]),
-            [false, true, true, false]
-        );
+    fn flapping_is_detected_with_a_higher_failure_threshold() {
+        let statuses = [Ok, Critical, Ok, Critical, Ok];
+        assert_eq!(run(3, 1, 3, &statuses), "...F.");
     }
 
     #[test]
-    fn stale_after_a_notified_failure_and_back_is_notified() {
-        assert_eq!(
-            notifications(&[Critical, Critical, Critical, Stale, Critical]),
-            [false, false, true, true, true]
-        );
-    }
-
-    fn with_defaults(statuses: &[CheckResultStatus]) -> Vec<bool> {
-        let mut state = NotificationState::default();
-        statuses
-            .iter()
-            .map(|status| {
-                let (next, notify) = decide(state, status, &NotificationPolicy::default());
-                state = next;
-                notify
-            })
-            .collect()
+    fn flapping_threshold_is_respected() {
+        let statuses = [Ok, Critical, Ok, Critical, Ok];
+        assert_eq!(run(1, 1, 2, &statuses), ".NF..");
+        assert_eq!(run(1, 1, 5, &statuses), ".NNNN");
     }
 
     #[test]
-    fn alternating_results_are_suppressed_as_flapping() {
-        assert_eq!(
-            with_defaults(&[Ok, Critical, Ok, Critical, Ok, Critical, Ok, Ok]),
-            [false, true, true, false, false, false, false, true]
-        );
+    fn flapping_between_bad_states_is_detected() {
+        let statuses = [Ok, Warning, Critical, Warning, Warning];
+        assert_eq!(run(1, 1, 3, &statuses), ".NNFN");
     }
 
     #[test]
-    fn failure_persisting_after_flapping_is_notified() {
-        assert_eq!(
-            with_defaults(&[Ok, Critical, Ok, Critical, Critical, Critical]),
-            [false, true, true, false, true, false]
-        );
+    fn settling_on_ok_sends_a_recovery() {
+        let statuses = [Ok, Critical, Ok, Critical, Ok, Ok, Ok];
+        assert_eq!(run(1, 1, 3, &statuses), ".NNF.N.");
+    }
+
+    #[test]
+    fn settling_on_ok_waits_for_the_recovery_threshold() {
+        let statuses = [Ok, Critical, Ok, Critical, Ok, Ok, Ok, Ok];
+        assert_eq!(run(1, 3, 3, &statuses), ".N.F..N.");
+    }
+
+    #[test]
+    fn settling_on_a_failure_notifies_it() {
+        let statuses = [Ok, Critical, Ok, Critical, Critical, Critical];
+        assert_eq!(run(1, 1, 3, &statuses), ".NNFN.");
+        assert_eq!(run(3, 1, 3, &statuses), "...F.N");
+    }
+
+    #[test]
+    fn flapping_can_start_again_after_settling() {
+        let statuses = [Ok, Critical, Ok, Critical, Ok, Ok, Critical, Ok, Critical];
+        assert_eq!(run(1, 1, 3, &statuses), ".NNF.NNNF");
     }
 
     #[test]
     fn isolated_failures_are_not_flapping() {
-        assert_eq!(
-            with_defaults(&[Ok, Critical, Ok, Ok, Critical, Ok]),
-            [false, true, true, false, true, true]
-        );
+        let statuses = [Ok, Critical, Ok, Ok, Critical, Ok];
+        assert_eq!(run(1, 1, 3, &statuses), ".NN.NN");
+    }
+
+    #[test]
+    fn pending_results_do_not_count_as_transitions() {
+        let statuses = [Ok, Pending, Ok, Pending, Ok];
+        assert_eq!(run(1, 1, 3, &statuses), ".....");
+    }
+
+    #[test]
+    fn stale_is_still_notified_while_flapping() {
+        let statuses = [Ok, Critical, Ok, Critical, Stale, Critical];
+        assert_eq!(run(1, 1, 3, &statuses), ".NNFNN");
+    }
+
+    #[test]
+    fn stale_is_notified_without_waiting_for_the_failure_threshold() {
+        assert_eq!(run(3, 1, 3, &[Ok, Stale, Ok]), ".NN");
+    }
+
+    #[test]
+    fn bad_result_after_stale_is_notified_once() {
+        assert_eq!(run(3, 1, 3, &[Ok, Stale, Critical, Critical]), ".NN.");
+    }
+
+    #[test]
+    fn stale_after_a_notified_failure_and_back_is_notified() {
+        let statuses = [Critical, Critical, Critical, Stale, Critical];
+        assert_eq!(run(3, 1, 3, &statuses), "..NNN");
     }
 
     #[test]
     fn failures_still_need_the_failure_threshold() {
-        assert_eq!(
-            notifications(&[Ok, Critical, Critical, Critical]),
-            [false, false, false, true]
-        );
+        assert_eq!(run(3, 1, 3, &[Ok, Critical, Critical, Critical]), "...N");
     }
 
     #[test]

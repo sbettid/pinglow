@@ -66,11 +66,14 @@ interval checks can use the same policy. Pending results do not count as
 failure confirmations or status transitions.
 
 An unchanged failure is not sent again. A meaningful escalation can notify
-even after a failure was already confirmed. Once flapping is detected,
-notifications remain suppressed until the same status is received twice in a
-row. A persisting failure is then notified, if the last message did not already
-report it, while a persisting OK is reported as a recovery, if recovery
-confirmation is satisfied.
+even after a failure was already confirmed.
+
+When flapping is detected, one message marked `FLAPPING` is sent and further
+notifications are paused until the check settles. A failure settles when the
+same status is received twice in a row, and is then notified once it reaches the
+failure threshold. An OK settles when it has been received at least twice in a
+row and reaches the recovery threshold, and is then reported as a recovery.
+Stale notifications are not paused.
 
 ## Stale checks
 

@@ -209,7 +209,7 @@ impl Default for NotificationPolicy {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckResult {
     pub check_name: String,
     pub output: String,
