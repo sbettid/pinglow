@@ -383,24 +383,6 @@ jobs:
             echo "Dependency table missing"
           fi
 
-      - name: Set release versions
-        run: |
-          export VERSION="${GITHUB_REF_NAME#v}"
-          python - <<'PY'
-          import os
-          import re
-          from pathlib import Path
-
-          version = os.environ["VERSION"]
-          cargo = Path("Cargo.toml")
-          cargo.write_text(re.sub(r'(?m)^version = "[^"]+"$', f'version = "{version}"', cargo.read_text(), count=1))
-
-          chart = Path("charts/pinglow/Chart.yaml")
-          text = chart.read_text()
-          text = re.sub(r'(?m)^appVersion: ".+"$', f'appVersion: "v{version}"', text, count=1)
-          chart.write_text(text)
-          PY
-
       - name: Package Helm chart
         run: |
           helm dependency update charts/pinglow
