@@ -48,7 +48,7 @@ alerting. The policy is configurable per Check:
 
 ```yaml
 spec:
-  notificationFailureThreshold: 3
+  notificationFailureThreshold: 1
   notificationRecoveryThreshold: 1
   notificationFlappingThreshold: 3
 ```
@@ -60,7 +60,7 @@ spec:
 - `notificationFlappingThreshold` is the number of consecutive status
   transitions that cause notifications to be suppressed for flapping.
 
-The defaults are `3`, `1`, and `3`. Flapping is counted as consecutive status
+The defaults are `1`, `1`, and `3`. Flapping is counted as consecutive status
 changes; it is intentionally independent of check interval, so short and long
 interval checks can use the same policy. Pending results do not count as
 failure confirmations or status transitions.

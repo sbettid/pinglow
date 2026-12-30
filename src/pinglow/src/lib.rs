@@ -189,7 +189,7 @@ pub async fn load_single_runnable_check(
             .as_ref()
             .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp.0.as_second(), 0)),
         notification_policy: Some(NotificationPolicy {
-            failure_threshold: check.spec.notificationFailureThreshold.unwrap_or(3),
+            failure_threshold: check.spec.notificationFailureThreshold.unwrap_or(1),
             stale_threshold: check.spec.notificationStaleThreshold.unwrap_or(1),
             recovery_threshold: check.spec.notificationRecoveryThreshold.unwrap_or(1),
             flapping_threshold: check.spec.notificationFlappingThreshold.unwrap_or(3),

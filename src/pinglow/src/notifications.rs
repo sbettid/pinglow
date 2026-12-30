@@ -208,7 +208,10 @@ mod tests {
 
     /// Feeds the statuses in order and returns which of them were notified
     fn notifications(statuses: &[CheckResultStatus]) -> Vec<bool> {
-        let policy = NotificationPolicy::default();
+        let policy = NotificationPolicy {
+            failure_threshold: 3,
+            ..NotificationPolicy::default()
+        };
         let mut state = NotificationState::default();
         statuses
             .iter()

@@ -187,7 +187,7 @@ fn default_notification_stale_threshold() -> u64 {
 }
 
 fn default_notification_failure_threshold() -> u64 {
-    3
+    1
 }
 
 fn default_notification_recovery_threshold() -> u64 {

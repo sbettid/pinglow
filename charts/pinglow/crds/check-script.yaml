@@ -309,7 +309,7 @@ spec:
                 notificationFailureThreshold:
                   type: integer
                   minimum: 1
-                  default: 3
+                  default: 1
                   description: Consecutive non-OK, non-Pending results required before a failure notification.
                 notificationStaleThreshold:
                   type: integer
