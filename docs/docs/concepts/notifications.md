@@ -67,8 +67,10 @@ failure confirmations or status transitions.
 
 An unchanged failure is not sent again. A meaningful escalation can notify
 even after a failure was already confirmed. Once flapping is detected,
-notifications remain suppressed until the Check is stable again; recovery is
-then reported if recovery confirmation is satisfied.
+notifications remain suppressed until the same status is received twice in a
+row. A persisting failure is then notified, if the last message did not already
+report it, while a persisting OK is reported as a recovery, if recovery
+confirmation is satisfied.
 
 ## Stale checks
 
