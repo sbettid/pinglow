@@ -66,6 +66,7 @@ pub struct CheckSpec {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notificationFailureThreshold: Option<u64>,
+    pub notificationStaleThreshold: Option<u64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notificationRecoveryThreshold: Option<u64>,

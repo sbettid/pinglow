@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use chrono::Utc;
 use log::{error, info};
-use pinglow_common::{is_check_stale, CheckResult, CheckResultStatus};
+use pinglow_common::{is_check_stale, missed_intervals, CheckResult, CheckResultStatus};
 use redis::Client as RedisClient;
 use tokio_postgres::Client as PostgresClient;
 
@@ -61,6 +61,23 @@ async fn evaluate_stale_checks(
 
         if !stale {
             let _: () = redis::cmd("DEL").arg(&key).query_async(&mut redis).await?;
+            continue;
+        }
+
+        // Still shown as stale, but not yet long enough to be notified
+        let stale_threshold = check
+            .notification_policy
+            .clone()
+            .unwrap_or_default()
+            .stale_threshold;
+        let missed = missed_intervals(
+            last_result_at,
+            check.created_at,
+            check.interval,
+            grace_seconds,
+            now,
+        );
+        if missed < stale_threshold {
             continue;
         }
 

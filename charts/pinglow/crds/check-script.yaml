@@ -311,6 +311,11 @@ spec:
                   minimum: 1
                   default: 3
                   description: Consecutive non-OK, non-Pending results required before a failure notification.
+                notificationStaleThreshold:
+                  type: integer
+                  minimum: 1
+                  default: 1
+                  description: Check intervals without a result (plus the grace period) before a stale notification.
                 notificationRecoveryThreshold:
                   type: integer
                   minimum: 1

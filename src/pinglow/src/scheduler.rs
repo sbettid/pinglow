@@ -281,6 +281,7 @@ mod tests {
                 muteNotifications: None,
                 muteNotificationsUntil: None,
                 notificationFailureThreshold: None,
+                notificationStaleThreshold: None,
                 notificationRecoveryThreshold: None,
                 notificationFlappingThreshold: None,
                 groupRef: None,
