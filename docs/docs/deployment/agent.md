@@ -10,6 +10,13 @@ The agent is a Linux service that connects outbound to Pinglow's controller usin
 
 ## Central updates
 
+Central updates require an agent running **Pinglow agent 0.21.0 or later**.
+The 0.21.0 release is the first release to include controller polling for
+central update jobs and the privileged update helper. Agents running an older
+version must be upgraded manually once, using that release's installer, before
+they can receive updates from the controller. Container agents are not
+self-updatable and must be upgraded through their container platform.
+
 Connected Linux service agents appear in the frontend's **Agents** panel. An
 operator can queue a release tag for an agent; the agent polls the controller
 periodically and asks the bundled privileged helper to perform the update.
@@ -34,7 +41,8 @@ arbitrary commands or accept an arbitrary archive.
 
 Container agents are shown for visibility but must be updated by their
 container platform. Updating an older Linux installation requires running the
-installer from the new release once so it installs the helper and sudoers rule.
+0.21.0 installer once so it installs the helper and sudoers rule; subsequent
+updates can then be queued from the controller.
 
 The update helper targets Linux distributions that use systemd and sudo,
 including Debian/Ubuntu, Fedora/RHEL-family, Arch Linux, and openSUSE.
