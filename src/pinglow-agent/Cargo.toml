@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+default-run = "pinglow-agent"
 
 [dependencies]
 anyhow.workspace = true
@@ -17,3 +18,9 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 tokio.workspace = true
+sha2 = "0.10"
+nix.workspace = true
+
+[[bin]]
+name = "pinglow-agent-update"
+path = "src/bin/pinglow-agent-update.rs"

@@ -28,6 +28,11 @@ The [Pinglow web frontend](https://github.com/sbettid/pinglow-frontend) can also
 
 ![Pinglow web frontend home screen](docs/static/img/screenshots/home.png)
 
+Administrators can also manage connected Linux agents from the Agents panel,
+including version visibility and centrally queued upgrades:
+
+![Pinglow agent management](docs/static/img/screenshots/agents.png)
+
 ## 🚀 Take a look
 
 Curious to see it in action? Start with the **[quick start](https://sbettid.github.io/pinglow/docs/deployment/quick-start)**, explore the **[full documentation](https://sbettid.github.io/pinglow/)**, or visit the **[frontend project](https://github.com/sbettid/pinglow-frontend)**. 

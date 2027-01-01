@@ -390,7 +390,7 @@ allowedChecks:
 checksBasePath: "${TMPDIR:-/tmp}/pinglow-dev-agent-checks"
 dropPrivileges: false
 EOF
-cargo run -p pinglow-agent -- "$AGENT_CONFIG_FILE" &
+cargo run -p pinglow-agent --bin pinglow-agent -- "$AGENT_CONFIG_FILE" &
 AGENT_PID=$!
 
 echo "Pinglow controller is exposed at http://127.0.0.1:8000."

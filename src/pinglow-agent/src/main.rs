@@ -63,6 +63,12 @@ struct AgentResult {
     timestamp: DateTime<Utc>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentUpdate {
+    version: String,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -125,14 +131,35 @@ async fn main() -> Result<()> {
     info!("Starting Pinglow agent {}", config.agent_id);
 
     loop {
+        match next_update(&client, base_url, &api_key).await {
+            Ok(Some(update)) => {
+                info!("Controller requested agent update to {}", update.version);
+                perform_update(&update.version).await?;
+            }
+            Ok(None) => {}
+            Err(error) => warn!("Could not check for agent updates: {error:#}"),
+        }
         let response = client
             .post(format!("{base_url}/agent/jobs/next"))
             .header("x-api-key", &api_key)
+            .header("x-pinglow-agent-id", &config.agent_id)
+            .header("x-pinglow-agent-version", env!("CARGO_PKG_VERSION"))
+            .header(
+                "x-pinglow-agent-container",
+                if is_container_agent() {
+                    "true"
+                } else {
+                    "false"
+                },
+            )
             .send()
             .await;
 
         let response = match response {
-            Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => continue,
+            Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
             Ok(response) if response.status() == reqwest::StatusCode::UNAUTHORIZED => {
                 let (Some(token_file), Some(node_name)) =
                     (&config.kube_token_file, &config.node_name)
@@ -261,6 +288,65 @@ async fn main() -> Result<()> {
             warn!("Could not submit result for job {}: {error}", job.id);
         }
     }
+}
+
+async fn next_update(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+) -> Result<Option<AgentUpdate>> {
+    let response = client
+        .get(format!("{base_url}/agent/update"))
+        .header("x-api-key", api_key)
+        .send()
+        .await?;
+    if response.status() == reqwest::StatusCode::NO_CONTENT {
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        bail!("HTTP {}", response.status());
+    }
+    Ok(Some(response.json().await?))
+}
+
+fn is_container_agent() -> bool {
+    std::env::var("PINGLOW_AGENT_CONTAINER")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+async fn perform_update(version: &str) -> Result<()> {
+    if version.is_empty()
+        || version.len() > 64
+        || !version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        bail!("invalid target agent version");
+    }
+    let mut child = tokio::process::Command::new("sudo")
+        .args(["-n", "/usr/local/libexec/pinglow-agent-update"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .context("starting the privileged agent update helper")?;
+    use tokio::io::AsyncWriteExt;
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("update helper stdin is unavailable"))?
+        .write_all(format!("{version}\n").as_bytes())
+        .await?;
+    let output = child.wait_with_output().await?;
+    if output.status.success() {
+        bail!("agent update helper exited successfully");
+    }
+    bail!(
+        "agent update helper failed with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
 }
 
 async fn submit_result(
