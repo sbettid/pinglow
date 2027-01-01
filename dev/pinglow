@@ -47,7 +47,7 @@ case "$command" in
     }
     if [[ "$component" == "agent" ]]; then
       cargo build -p pinglow-executor --bin pinglow-check-launcher
-      exec cargo run -p "$package" -- "$@"
+      exec cargo run -p "$package" --bin pinglow-agent -- "$@"
     fi
     if [[ "$component" == "runner" ]]; then
       cargo build -p pinglow-executor --bin pinglow-check-launcher
