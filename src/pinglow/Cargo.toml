@@ -27,6 +27,7 @@ required-features = ["openapi-docs"]
 pinglow-common = { path = "../common" }
 
 utoipa.workspace = true
+semver.workspace = true
 schemars.workspace = true
 serde.workspace = true
 chrono.workspace = true

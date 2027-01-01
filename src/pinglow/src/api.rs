@@ -164,6 +164,15 @@ struct AgentStatus {
     container: bool,
     targets: Vec<String>,
     last_seen: DateTime<Utc>,
+    #[serde(default)]
+    upgrade_available: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentsResponse {
+    agents: Vec<AgentStatus>,
+    current_version: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -241,7 +250,7 @@ fn parse_update_fields(value: &RedisValue) -> Option<String> {
 async fn list_agents(
     _admin: Admin,
     state: &State<AgentGatewayState>,
-) -> Result<Json<Vec<AgentStatus>>, Status> {
+) -> Result<Json<AgentsResponse>, Status> {
     let mut connection = state
         .redis
         .get_multiplexed_async_connection()
@@ -278,8 +287,23 @@ async fn list_agents(
             }
         }
     }
+    let current_version = env!("CARGO_PKG_VERSION").to_owned();
+    for agent in &mut agents {
+        agent.upgrade_available =
+            !agent.container && upgrade_available(&agent.version, &current_version);
+    }
+
     agents.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
-    Ok(Json(agents))
+    Ok(Json(AgentsResponse {
+        agents,
+        current_version,
+    }))
+}
+
+fn upgrade_available(agent_version: &str, current_version: &str) -> bool {
+    semver::Version::parse(agent_version.trim_start_matches('v')).is_ok_and(|agent| {
+        semver::Version::parse(current_version).is_ok_and(|current| agent < current)
+    })
 }
 
 #[post("/agents/<binding>/update", data = "<payload>")]
@@ -329,6 +353,7 @@ async fn agent_next_job(
             container: agent.container,
             targets: agent.targets.clone(),
             last_seen: Utc::now(),
+            upgrade_available: false,
         };
         if let Ok(mut connection) = state.redis.get_multiplexed_async_connection().await {
             let _ = redis::cmd("SET")
@@ -1508,6 +1533,14 @@ mod tests {
             RedisValue::BulkString(b"v0.21.0".to_vec()),
         ]);
         assert_eq!(parse_update_fields(&fields).as_deref(), Some("v0.21.0"));
+    }
+
+    #[test]
+    fn agent_upgrade_badges_only_use_higher_controller_versions() {
+        assert!(upgrade_available("0.20.1", "0.21.0"));
+        assert!(!upgrade_available("0.21.0", "0.21.0"));
+        assert!(!upgrade_available("0.22.0", "0.21.0"));
+        assert!(!upgrade_available("not-a-version", "0.21.0"));
     }
 
     #[test]
