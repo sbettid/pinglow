@@ -12,14 +12,37 @@ The agent is a Linux service that connects outbound to Pinglow's controller usin
 
 Connected Linux service agents appear in the frontend's **Agents** panel. An
 operator can queue a release tag for an agent; the agent polls the controller
-periodically, downloads that release from GitHub, verifies the release
-checksum, installs it, and restarts the systemd service. Container agents are
-shown for visibility but must be updated by their container platform.
+periodically and asks the bundled privileged helper to perform the update.
 
-The bundled Linux installer installs the narrow privileged update helper and
-the matching `sudoers` rule used by the agent. Updating an older installation
-requires running the installer from the new release once before central
-updates can be used.
+The helper is a compiled, root-owned executable. It validates the release tag,
+downloads the matching archive and `SHA256SUMS` file itself, verifies the
+checksum, safely extracts the known assets, atomically replaces the agent
+binary, Check launcher, and systemd unit, and restarts only
+`pinglow-agent.service`. The previous files are retained until restart succeeds;
+if installation or restart fails, the helper restores them and restarts the
+previous service.
+
+The agent's sudoers rule grants only:
+
+```text
+pinglow-agent ALL=(root) NOPASSWD: /usr/local/libexec/pinglow-agent-update
+```
+
+The helper receives only a newline-terminated release tag on stdin. The
+archive path is never supplied by the agent, and the helper does not execute
+arbitrary commands or accept an arbitrary archive.
+
+Container agents are shown for visibility but must be updated by their
+container platform. Updating an older Linux installation requires running the
+installer from the new release once so it installs the helper and sudoers rule.
+
+The update helper targets Linux distributions that use systemd and sudo,
+including Debian/Ubuntu, Fedora/RHEL-family, Arch Linux, and openSUSE.
+Distributions may apply SELinux, AppArmor, or sudo policy; if those policies
+block the helper, central updates can be disabled while the existing manual
+release-installation procedure remains available. Non-systemd distributions
+should use their native service/package management or the manual installation
+procedure.
 
 ## Create an agent identity
 

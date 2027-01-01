@@ -204,10 +204,11 @@ sudo_run install -o root -g root -m 0755 "$SCRIPT_DIR/pinglow-agent" \
   "$INSTALL_BIN_PATH/pinglow-agent"
 sudo_run install -o root -g pinglow-agent -m 0750 \
   "$SCRIPT_DIR/pinglow-check-launcher" "$INSTALL_BIN_PATH/pinglow-check-launcher"
+sudo_run install -d -o root -g root -m 0755 /usr/local/libexec
 sudo_run install -o root -g root -m 0755 \
-  "$SCRIPT_DIR/pinglow-agent-update" "$INSTALL_BIN_PATH/pinglow-agent-update"
+  "$SCRIPT_DIR/pinglow-agent-update" /usr/local/libexec/pinglow-agent-update
 sudo_run sh -c 'cat > /etc/sudoers.d/pinglow-agent-update <<EOF
-pinglow-agent ALL=(root) NOPASSWD: /usr/local/bin/pinglow-agent-update /tmp/pinglow-agent-update-*/*.tar.gz
+pinglow-agent ALL=(root) NOPASSWD: /usr/local/libexec/pinglow-agent-update
 EOF
 chmod 0440 /etc/sudoers.d/pinglow-agent-update'
 if [[ "$first_install" == true ]]; then

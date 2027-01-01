@@ -104,6 +104,7 @@ jobs:
           cp target/${{ matrix.target }}/release/pinglow-agent ./bin/pinglow-agent/${{ matrix.target }}/
           cp target/${{ matrix.target }}/release/pinglow-check-launcher ./bin/pinglow-runner/${{ matrix.target }}/
           cp target/${{ matrix.target }}/release/pinglow-check-launcher ./bin/pinglow-agent/${{ matrix.target }}/
+          cp target/${{ matrix.target }}/release/pinglow-agent-update ./bin/pinglow-agent/${{ matrix.target }}/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -417,9 +418,9 @@ jobs:
             mkdir -p "$stage"
             cp "release-assets/agent/$arch/pinglow-agent" "$stage/"
             cp "release-assets/agent/$arch/pinglow-check-launcher" "$stage/"
+            cp "release-assets/agent/$arch/pinglow-agent-update" "$stage/"
             cp src/pinglow-agent/agent.example.yaml "$stage/agent.example.yaml"
             cp src/pinglow-agent/install-agent.sh "$stage/"
-            cp src/pinglow-agent/pinglow-agent-update "$stage/"
             cp docs/static/downloads/pinglow-agent.service "$stage/"
             cp docs/docs/deployment/agent.md "$stage/INSTALL.md"
             tar -C "$stage" -czf "release-assets/packages/pinglow-agent-${VERSION}-linux-${arch}.tar.gz" .

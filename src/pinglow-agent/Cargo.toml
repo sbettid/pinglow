@@ -18,3 +18,8 @@ serde_json.workspace = true
 serde_yaml.workspace = true
 tokio.workspace = true
 sha2 = "0.10"
+nix.workspace = true
+
+[[bin]]
+name = "pinglow-agent-update"
+path = "src/bin/pinglow-agent-update.rs"

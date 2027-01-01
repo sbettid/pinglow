@@ -6,7 +6,6 @@ use log::{error, info, warn};
 use pinglow_common::{CheckResultStatus, PinglowCheck};
 use pinglow_executor::{execute_check, initialize_check_workspaces, ExecutorConfig};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -349,62 +348,29 @@ async fn perform_update(version: &str) -> Result<()> {
     {
         bail!("invalid target agent version");
     }
-    let current = env!("CARGO_PKG_VERSION");
-    if version.trim_start_matches('v') == current {
-        info!("Agent is already at requested version {version}");
-        return Ok(());
-    }
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        _ => bail!("unsupported architecture {}", std::env::consts::ARCH),
-    };
-    let release_url = format!("https://github.com/sbettid/pinglow/releases/download/{version}");
-    let archive_name = format!("pinglow-agent-{version}-linux-{arch}.tar.gz");
-    let checksums = reqwest::get(format!("{release_url}/SHA256SUMS"))
-        .await?
-        .error_for_status()?
-        .bytes()
+    let mut child = tokio::process::Command::new("sudo")
+        .args(["-n", "/usr/local/libexec/pinglow-agent-update"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .context("starting the privileged agent update helper")?;
+    use tokio::io::AsyncWriteExt;
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("update helper stdin is unavailable"))?
+        .write_all(format!("{version}\n").as_bytes())
         .await?;
-    let archive = reqwest::get(format!("{release_url}/{archive_name}"))
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
-    let expected = checksums
-        .split(|byte| *byte == b'\n')
-        .filter_map(|line| std::str::from_utf8(line).ok())
-        .find_map(|line| {
-            let mut parts = line.split_whitespace();
-            let hash = parts.next()?;
-            let name = parts.next()?.trim_start_matches('*');
-            (name == archive_name).then_some(hash)
-        })
-        .ok_or_else(|| anyhow::anyhow!("release checksum is missing"))?;
-    let actual = format!("{:x}", Sha256::digest(&archive));
-    if actual != expected {
-        bail!("release checksum mismatch");
+    let output = child.wait_with_output().await?;
+    if output.status.success() {
+        bail!("agent update helper exited successfully");
     }
-
-    let temp_dir = std::env::temp_dir().join(format!(
-        "pinglow-agent-update-{}-{}",
-        std::process::id(),
-        Utc::now().timestamp_millis()
-    ));
-    fs::create_dir_all(&temp_dir)?;
-    let archive_path = temp_dir.join(&archive_name);
-    fs::write(&archive_path, archive)?;
-    let status = tokio::process::Command::new("sudo")
-        .args(["-n", "/usr/local/bin/pinglow-agent-update"])
-        .arg(&archive_path)
-        .status()
-        .await;
-    let _ = fs::remove_dir_all(&temp_dir);
-    match status {
-        Ok(status) if status.success() => bail!("agent update helper exited successfully"),
-        Ok(status) => bail!("agent update helper failed with {status}"),
-        Err(error) => Err(error).context("running agent update helper"),
-    }
+    bail!(
+        "agent update helper failed with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
 }
 
 async fn submit_result(
