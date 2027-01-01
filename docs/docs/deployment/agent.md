@@ -8,49 +8,7 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
 
 The agent is a Linux service that connects outbound to Pinglow's controller using HTTPS long-polling. It does not connect to Redis or TimescaleDB. To reach a remote host, expose the controller API through a private VPN or an operator-managed HTTPS reverse proxy.
 
-## Central updates
-
-Central updates require an agent running **Pinglow agent 0.21.0 or later**.
-The 0.21.0 release is the first release to include controller polling for
-central update jobs and the privileged update helper. Agents running an older
-version must be upgraded manually once, using that release's installer, before
-they can receive updates from the controller. Container agents are not
-self-updatable and must be upgraded through their container platform.
-
-Connected Linux service agents appear in the frontend's **Agents** panel. An
-operator can queue a release tag for an agent; the agent polls the controller
-periodically and asks the bundled privileged helper to perform the update.
-
-The helper is a compiled, root-owned executable. It validates the release tag,
-downloads the matching archive and `SHA256SUMS` file itself, verifies the
-checksum, safely extracts the known assets, atomically replaces the agent
-binary, Check launcher, and systemd unit, and restarts only
-`pinglow-agent.service`. The previous files are retained until restart succeeds;
-if installation or restart fails, the helper restores them and restarts the
-previous service.
-
-The agent's sudoers rule grants only:
-
-```text
-pinglow-agent ALL=(root) NOPASSWD: /usr/local/libexec/pinglow-agent-update
-```
-
-The helper receives only a newline-terminated release tag on stdin. The
-archive path is never supplied by the agent, and the helper does not execute
-arbitrary commands or accept an arbitrary archive.
-
-Container agents are shown for visibility but must be updated by their
-container platform. Updating an older Linux installation requires running the
-0.21.0 installer once so it installs the helper and sudoers rule; subsequent
-updates can then be queued from the controller.
-
-The update helper targets Linux distributions that use systemd and sudo,
-including Debian/Ubuntu, Fedora/RHEL-family, Arch Linux, and openSUSE.
-Distributions may apply SELinux, AppArmor, or sudo policy; if those policies
-block the helper, central updates can be disabled while the existing manual
-release-installation procedure remains available. Non-systemd distributions
-should use their native service/package management or the manual installation
-procedure.
+Updates to deployed agents can then be managed centrally, as outlined in the [associated section](#central-updates).
 
 ## Create an agent identity
 
@@ -131,7 +89,9 @@ From the extracted archive directory, run:
 bash ./install-agent.sh
 ```
 
-Run the installer as your regular user, not with `sudo`; it first checks whether non-interactive `sudo` already works, then authenticates once in the terminal if needed. Privileged operations reuse that authorization. If the sudo timestamp expires before installation finishes, the installer fails without prompting again; rerun it to authenticate. It checks for existing configuration and API-key files with elevated permissions, so root-owned, unreadable files are preserved instead of mistaken for a first install. The API key is requested without echoing only when no non-empty key exists. On a first install, the script also prompts for the agent ID, controller URL, and allowed Check names. Review the prompts and ensure the allowed names match Checks authorized for that agent.
+Run the installer as your regular user, not with `sudo`; it first checks whether non-interactive `sudo` already works, then authenticates once in the terminal if needed. Privileged operations reuse that authorization.
+
+It checks for existing configuration and API-key files with elevated permissions, so root-owned, unreadable files are preserved instead of mistaken for a first install. The API key is requested without echoing only when no non-empty key exists. On a first install, the script also prompts for the agent ID, controller URL, and allowed Check names. Review the prompts and ensure the allowed names match Checks authorized for that agent.
 
 On subsequent runs the script preserves the existing configuration and API key, updates the binaries and service unit, and restarts the agent service. To rotate the API key, run `bash ./install-agent.sh --rotate-api-key`; it prompts for the replacement without echoing it. The installer does not modify existing service accounts. To change the agent configuration, edit `/etc/pinglow-agent/agent.yaml` yourself.
 
@@ -207,15 +167,19 @@ sudo -A journalctl -u pinglow-agent -f
 
 For the Linux installation, use the HTTPS controller URL reachable from this host, and allow only the exact Check names approved for it. Each Check must also use `runOn: agent/<target>`, where `<target>` is listed in this agent's `ApiKeyBinding`.
 
-Keep `dropPrivileges` enabled (the default) in service deployments. Each script Check runs as the dedicated `pinglow-check` account, distinct from `pinglow-agent`; all supplementary groups and capabilities are cleared. The service unit needs `CAP_SETUID` and `CAP_SETGID` to switch to that account, and `CAP_KILL` to stop a timed-out Check. The same account is reused for every Check.
+Keep `dropPrivileges` enabled in service deployments. Each script Check runs
+as the dedicated `pinglow-check` account, separate from `pinglow-agent`.
+Supplementary groups, capabilities, and inherited non-standard file
+descriptors are cleared. A seccomp filter blocks cross-process inspection
+syscalls, but it does not replace filesystem confinement. Outbound networking
+remains available for monitoring and Python package installation.
 
-**Landlock filesystem confinement is temporarily disabled, with no runtime option to enable it.** Checks share the `pinglow-check` account and can access files and process information available to that account, including data belonging to other Checks. Only run trusted Checks; do not treat per-Check secrets or workspaces as isolated from other Checks. A seccomp filter blocks cross-process inspection syscalls, but it does not replace filesystem confinement. Outbound networking remains available for monitoring and Python package installation. Check execution also requires POSIX ACL support on the filesystem containing `checksBasePath`.
+Only run trusted Checks. Per-Check secrets and workspaces are not isolated from
+one another.
 
-The agent's API key is read only by the agent process. Script subprocesses receive only the secrets explicitly configured for their Check.
-
-The <a href={useBaseUrl('/downloads/pinglow-agent.service')} download>systemd unit is available to download</a>. It is also included in each agent release archive. The service runs as `pinglow-agent`, not root. Its unit grants only `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL`; each script subprocess uses `pinglow-check` with no capabilities, supplementary groups, or inherited non-standard file descriptors. Workspaces use POSIX ACLs; built-in collectors run in the agent process. Grant additional host data access narrowly with ACLs; do not run the agent as root to make a check pass.
-
-The allowlist is an explicit host-owner approval boundary, not a sandbox. An allowlisted script can execute code as its Check's unprivileged UID and may receive that Check's referenced secrets. Review changes to allowed Checks and rotate the API key by updating the binding and the host's key file.
+The <a href={useBaseUrl('/downloads/pinglow-agent.service')} download>systemd
+unit</a> is available to download and is also included in each agent release
+archive.
 
 ### Method 2: Container with pre-generated credentials
 
@@ -270,6 +234,51 @@ The container also needs:
 
 The API-key Secret is mounted into the agent container only; Kubernetes RBAC
 should not grant the agent pod read access to unrelated Secrets.
+
+## Central updates
+
+Central updates are available to Linux service agents running Pinglow agent
+0.21.0 or later. Administrators can see connected agents in the frontend's
+**Agents** panel and queue a release for an older Linux service agent. The
+agent polls the controller periodically, then asks the bundled privileged
+helper to perform the update.
+
+The helper is a compiled, root-owned executable. It receives only a validated
+release tag from the agent. It downloads the matching archive and
+`SHA256SUMS` file, verifies the checksum, safely extracts the known assets,
+and atomically replaces the agent binary, Check launcher, and systemd unit.
+It then restarts only `pinglow-agent.service`. Previous files are retained
+until the restart succeeds. If installation or restart fails, the helper
+restores the previous files and restarts the previous service.
+
+The helper is granted through a narrow sudoers rule:
+
+```text
+pinglow-agent ALL=(root) NOPASSWD: /usr/local/libexec/pinglow-agent-update
+```
+
+The helper does not accept an arbitrary archive path or execute commands
+controlled by the agent.
+
+Container agents are shown for visibility, but they must be updated through
+their container platform. An older Linux installation must first be upgraded
+manually with the 0.21.0 installer. That installer adds the helper and sudoers
+rule, after which later updates can be queued from the controller.
+
+The update helper targets Linux distributions that use systemd and sudo,
+including Debian/Ubuntu, Fedora/RHEL-family, Arch Linux, and openSUSE.
+Local SELinux, AppArmor, or sudo policies can still prevent it from running.
+If that happens, continue using the manual release-installation procedure.
+Non-systemd distributions should use their native service and package
+management or the manual installation procedure.
+
+:::note
+Central updates require an agent running **Pinglow agent 0.21.0 or later**.
+The 0.21.0 release is the first release to include controller polling for
+central update jobs and the privileged update helper. Before an older agent
+can receive updates from the controller, upgrade it manually once with the
+0.21.0 installer.
+:::
 
 ## Exposure of the enrollment endpoint
 
