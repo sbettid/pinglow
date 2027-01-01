@@ -841,11 +841,15 @@ async fn redis_get(state: &AuthState, key: &str) -> Option<SessionUser> {
 
 pub struct Authenticated(pub SessionUser);
 pub struct Operator(pub SessionUser);
+pub struct Admin(pub SessionUser);
 pub struct OperatorApiKey;
 pub struct AgentApiKey {
     pub binding: String,
     pub targets: Vec<String>,
     pub node_name: Option<String>,
+    pub agent_id: String,
+    pub version: String,
+    pub container: bool,
 }
 
 fn resolve_agent_targets(
@@ -930,6 +934,20 @@ impl<'r> FromRequest<'r> for AgentApiKey {
                     binding: credential.binding.clone(),
                     targets: targets.clone(),
                     node_name: credential.node_name.clone(),
+                    agent_id: request
+                        .headers()
+                        .get_one("x-pinglow-agent-id")
+                        .unwrap_or("unknown")
+                        .to_owned(),
+                    version: request
+                        .headers()
+                        .get_one("x-pinglow-agent-version")
+                        .unwrap_or("unknown")
+                        .to_owned(),
+                    container: request
+                        .headers()
+                        .get_one("x-pinglow-agent-container")
+                        .is_some_and(|value| value == "true"),
                 }),
                 None => Outcome::Error((Status::Forbidden, ())),
             },
@@ -985,6 +1003,21 @@ impl<'r> FromRequest<'r> for Operator {
         match authenticated(request).await {
             Outcome::Success(user) if matches!(user.role, UserRole::Operator | UserRole::Admin) => {
                 Outcome::Success(Operator(user))
+            }
+            Outcome::Success(_) => Outcome::Error((Status::Forbidden, ())),
+            Outcome::Error(error) => Outcome::Error(error),
+            Outcome::Forward(status) => Outcome::Forward(status),
+        }
+    }
+}
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for Admin {
+    type Error = ();
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, ()> {
+        match authenticated(request).await {
+            Outcome::Success(user) if matches!(user.role, UserRole::Admin) => {
+                Outcome::Success(Admin(user))
             }
             Outcome::Success(_) => Outcome::Error((Status::Forbidden, ())),
             Outcome::Error(error) => Outcome::Error(error),

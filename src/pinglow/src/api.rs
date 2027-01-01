@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    auth::{self, AgentApiKey, Authenticated, Operator, SessionUser},
+    auth::{self, Admin, AgentApiKey, Authenticated, Operator, SessionUser},
     check::{Check, SharedPinglowChecks},
     config::PinglowConfig,
     load_single_runnable_check, notification_mute_state,
@@ -118,7 +118,6 @@ fn build_rocket(
                 auth::agent_enroll,
                 agent_next_job,
                 agent_submit_result,
-                agent_report_status,
                 agent_next_update,
                 list_agents,
                 enqueue_agent_update
@@ -156,14 +155,6 @@ struct AgentResultPayload {
 const AGENT_HEARTBEAT_PREFIX: &str = "pinglow:agent-heartbeat:";
 const AGENT_UPDATE_PREFIX: &str = "pinglow:agent-update:";
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentStatusPayload {
-    agent_id: String,
-    version: String,
-    container: bool,
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentStatus {
@@ -185,39 +176,6 @@ struct AgentUpdate {
 #[serde(rename_all = "camelCase")]
 struct AgentUpdatePayload {
     version: String,
-}
-
-#[post("/agent/status", data = "<payload>")]
-async fn agent_report_status(
-    agent: AgentApiKey,
-    state: &State<AgentGatewayState>,
-    payload: Json<AgentStatusPayload>,
-) -> Result<Status, Status> {
-    if agent.node_name.is_some() {
-        return Err(Status::Forbidden);
-    }
-    let status = AgentStatus {
-        binding: agent.binding,
-        agent_id: payload.agent_id.clone(),
-        version: payload.version.clone(),
-        container: payload.container,
-        targets: agent.targets,
-        last_seen: Utc::now(),
-    };
-    let mut connection = state
-        .redis
-        .get_multiplexed_async_connection()
-        .await
-        .map_err(|_| Status::ServiceUnavailable)?;
-    redis::cmd("SET")
-        .arg(format!("{AGENT_HEARTBEAT_PREFIX}{}", status.binding))
-        .arg(serde_json::to_string(&status).map_err(|_| Status::InternalServerError)?)
-        .arg("EX")
-        .arg(120)
-        .query_async::<()>(&mut connection)
-        .await
-        .map_err(|_| Status::ServiceUnavailable)?;
-    Ok(Status::NoContent)
 }
 
 #[get("/agent/update")]
@@ -281,7 +239,7 @@ fn parse_update_fields(value: &RedisValue) -> Option<String> {
 
 #[get("/agents")]
 async fn list_agents(
-    _operator: Operator,
+    _admin: Admin,
     state: &State<AgentGatewayState>,
 ) -> Result<Json<Vec<AgentStatus>>, Status> {
     let mut connection = state
@@ -326,7 +284,7 @@ async fn list_agents(
 
 #[post("/agents/<binding>/update", data = "<payload>")]
 async fn enqueue_agent_update(
-    _operator: Operator,
+    _admin: Admin,
     state: &State<AgentGatewayState>,
     binding: &str,
     payload: Json<AgentUpdatePayload>,
@@ -363,6 +321,25 @@ async fn agent_next_job(
     config: &State<PinglowConfig>,
     client: &State<kube::Client>,
 ) -> Result<Json<AgentJob>, Status> {
+    if agent.node_name.is_none() {
+        let status = AgentStatus {
+            binding: agent.binding.clone(),
+            agent_id: agent.agent_id.clone(),
+            version: agent.version.clone(),
+            container: agent.container,
+            targets: agent.targets.clone(),
+            last_seen: Utc::now(),
+        };
+        if let Ok(mut connection) = state.redis.get_multiplexed_async_connection().await {
+            let _ = redis::cmd("SET")
+                .arg(format!("{AGENT_HEARTBEAT_PREFIX}{}", status.binding))
+                .arg(serde_json::to_string(&status).unwrap_or_default())
+                .arg("EX")
+                .arg(120)
+                .query_async::<()>(&mut connection)
+                .await;
+        }
+    }
     let streams: Vec<(String, String)> = agent
         .targets
         .iter()

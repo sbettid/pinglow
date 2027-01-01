@@ -63,14 +63,6 @@ struct AgentResult {
     timestamp: DateTime<Utc>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentStatus {
-    agent_id: String,
-    version: String,
-    container: bool,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentUpdate {
@@ -139,14 +131,6 @@ async fn main() -> Result<()> {
     info!("Starting Pinglow agent {}", config.agent_id);
 
     loop {
-        let status = AgentStatus {
-            agent_id: config.agent_id.clone(),
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            container: is_container_agent(),
-        };
-        if let Err(error) = report_status(&client, base_url, &api_key, &status).await {
-            warn!("Could not report agent status: {error:#}");
-        }
         match next_update(&client, base_url, &api_key).await {
             Ok(Some(update)) => {
                 info!("Controller requested agent update to {}", update.version);
@@ -158,6 +142,16 @@ async fn main() -> Result<()> {
         let response = client
             .post(format!("{base_url}/agent/jobs/next"))
             .header("x-api-key", &api_key)
+            .header("x-pinglow-agent-id", &config.agent_id)
+            .header("x-pinglow-agent-version", env!("CARGO_PKG_VERSION"))
+            .header(
+                "x-pinglow-agent-container",
+                if is_container_agent() {
+                    "true"
+                } else {
+                    "false"
+                },
+            )
             .send()
             .await;
 
@@ -296,30 +290,6 @@ async fn main() -> Result<()> {
     }
 }
 
-fn is_container_agent() -> bool {
-    std::env::var("PINGLOW_AGENT_CONTAINER")
-        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
-}
-
-async fn report_status(
-    client: &reqwest::Client,
-    base_url: &str,
-    api_key: &str,
-    status: &AgentStatus,
-) -> Result<()> {
-    let response = client
-        .post(format!("{base_url}/agent/status"))
-        .header("x-api-key", api_key)
-        .json(status)
-        .send()
-        .await?;
-    if !response.status().is_success() {
-        bail!("HTTP {}", response.status());
-    }
-    Ok(())
-}
-
 async fn next_update(
     client: &reqwest::Client,
     base_url: &str,
@@ -337,6 +307,12 @@ async fn next_update(
         bail!("HTTP {}", response.status());
     }
     Ok(Some(response.json().await?))
+}
+
+fn is_container_agent() -> bool {
+    std::env::var("PINGLOW_AGENT_CONTAINER")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
 }
 
 async fn perform_update(version: &str) -> Result<()> {
