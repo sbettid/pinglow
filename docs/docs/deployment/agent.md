@@ -8,11 +8,14 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
 
 The agent is a Linux service that connects outbound to Pinglow's controller using HTTPS long-polling. It does not connect to Redis or TimescaleDB. To reach a remote host, expose the controller API through a private VPN or an operator-managed HTTPS reverse proxy.
 
-Updates to deployed agents can then be managed centrally, as outlined in the [associated section](#central-updates).
+Deployed agents can also be updated centrally, as described in [Central updates](#central-updates).
 
 ## Create an agent identity
 
-Create a separate `ApiKeyBinding` for each installed agent. Pinglow creates the API-key Secret (by default `<binding-name>-api-key`, with an `API_KEY` key). Agent-scoped keys can only use the agent endpoints and cannot be used as operator API keys.
+Create a separate `ApiKeyBinding` for each installed agent. Pinglow creates the
+API-key Secret, normally named `<binding-name>-api-key` with an `API_KEY` key.
+Agent-scoped keys can call only the agent endpoints and cannot authenticate
+operator requests.
 
 ```yaml
 apiVersion: pinglow.io/v1alpha1
@@ -27,38 +30,50 @@ spec:
     - linux-hosts
 ```
 
-`agent_targets` lists every queue the agent may consume. The binding above authorizes this agent for both `agent/nas` and `agent/linux-hosts`. A Check's `runOn: agent/<target>` selects its queue; this agent can run Checks for either target as long as their names are in `allowedChecks`. To share a target such as `linux-hosts` across machines, give each agent its own binding and key with that target. The agents then compete for jobs in the shared queue, with at-least-once delivery.
+`agent_targets` lists every queue the agent may consume. The example above
+authorizes the agent for both `agent/nas` and `agent/linux-hosts`. A Check's
+`runOn: agent/<target>` selects its queue, and the agent can run a Check only
+when its name is present in `allowedChecks`.
 
-The `agentId` in the agent YAML is only a local logging label, not a queue target or limit. For example, the agent can keep `agentId: nas` while consuming both `agent/nas` and `agent/linux-hosts`; `runOn` and the API-key binding determine the target.
+To share a target such as `linux-hosts` across machines, give each agent its
+own binding and key for that target. The agents compete for jobs in the shared
+queue, with at-least-once delivery.
+
+The `agentId` in the agent YAML is only a local logging label. It is not a queue
+target or limit. For example, an agent can use `agentId: nas` while consuming
+both `agent/nas` and `agent/linux-hosts`. The Check's `runOn` field and the
+API-key binding determine the target.
 
 ## Installation
 
-The agent can be installed as a Linux systemd service or run as a container.
-The Linux method is the most complete supported installation today, including
-the Check privilege-drop and workspace sandbox. The container method needs
-additional review and configuration for Check isolation.
+The agent can run as a Linux systemd service or in a container. The Linux
+installation is the most complete supported option, including the Check
+privilege drop and workspace sandbox. Container deployments require additional
+review and configuration for Check isolation.
 
 ### Common setup
 
-Create the agent's `ApiKeyBinding` and make sure the host/container can reach
-the controller over HTTPS. The API-key Secret is shared by both installation
-methods:
+Create the agent's `ApiKeyBinding`, and make sure the host or container can
+reach the controller over HTTPS. Both installation methods use the API-key
+Secret:
 
 - Linux installer: enter or configure the key for `/etc/pinglow-agent/api-key`.
 - Container: mount the `API_KEY` Secret key read-only and set `apiKeyFile`.
 
-Configure the exact allowed Check names for the agent and make sure each Check
-uses `runOn: agent/<target>`, where `<target>` is listed in the binding.
+Configure the exact allowed Check names for the agent. Each Check must use
+`runOn: agent/<target>`, where `<target>` is listed in the binding.
 
 ### Method 1: Linux binary and systemd service
 
-Before installing, have the binding's API key available. You will need
-`curl`, `tar`, `sha256sum`, `sudo`, and `systemd`. Install your distribution's
-`acl` package if `setfacl` is not already available.
+Before installing, have the binding's API key available. You will need `curl`,
+`tar`, `sha256sum`, `sudo`, and `systemd`. Install your distribution's `acl`
+package if `setfacl` is not already available.
 
 #### 1. Download and verify the release
 
-Set `VERSION` to the release tag you want to install. The commands below detect `amd64` or `arm64`, download the matching archive and checksum file, verify the archive, and extract it:
+Set `VERSION` to the release tag you want to install. The commands below detect
+the machine architecture, download the matching archive and checksum file,
+verify the archive, and extract it.
 
 ```bash
 VERSION=vX.Y.Z # replace with the release tag, for example v0.17.0
@@ -89,11 +104,23 @@ From the extracted archive directory, run:
 bash ./install-agent.sh
 ```
 
-Run the installer as your regular user, not with `sudo`; it first checks whether non-interactive `sudo` already works, then authenticates once in the terminal if needed. Privileged operations reuse that authorization.
+Run the installer as a regular user, not with `sudo`. It checks whether
+non-interactive `sudo` already works, and requests authentication once in the
+terminal if needed. Privileged operations reuse that authorization.
 
-It checks for existing configuration and API-key files with elevated permissions, so root-owned, unreadable files are preserved instead of mistaken for a first install. The API key is requested without echoing only when no non-empty key exists. On a first install, the script also prompts for the agent ID, controller URL, and allowed Check names. Review the prompts and ensure the allowed names match Checks authorized for that agent.
+It checks existing configuration and API-key files with elevated permissions.
+Root-owned or unreadable files are preserved rather than mistaken for a first
+install. The API key is requested without echoing only when no non-empty key
+exists. On a first install, the script also prompts for the agent ID,
+controller URL, and allowed Check names. Review these values and ensure the
+allowed names match the Checks authorized for that agent.
 
-On subsequent runs the script preserves the existing configuration and API key, updates the binaries and service unit, and restarts the agent service. To rotate the API key, run `bash ./install-agent.sh --rotate-api-key`; it prompts for the replacement without echoing it. The installer does not modify existing service accounts. To change the agent configuration, edit `/etc/pinglow-agent/agent.yaml` yourself.
+On subsequent runs, the script preserves the existing configuration and API
+key, updates the binaries and service unit, and restarts the agent service. To
+rotate the API key, run `bash ./install-agent.sh --rotate-api-key`. The script
+prompts for the replacement without echoing it. The installer does not modify
+existing service accounts. To change the agent configuration, edit
+`/etc/pinglow-agent/agent.yaml`.
 
 Check the installed agent version with:
 
@@ -103,7 +130,8 @@ Check the installed agent version with:
 
 #### 3. Manual installation
 
-If you prefer not to use the installer, or need to adapt the process for your distribution, follow these steps from the extracted archive directory.
+If you prefer not to use the installer or need to adapt the process for your
+distribution, follow these steps from the extracted archive directory.
 
 ##### Create accounts and install files
 
@@ -127,7 +155,9 @@ EOF
 
 ##### Configure the API key and agent
 
-Enter the API key without echoing it, write it to `/etc/pinglow-agent/api-key` with owner `root:root` and mode `0600`, then grant read access only to the agent service account with an ACL:
+Enter the API key without echoing it. Write it to
+`/etc/pinglow-agent/api-key` with owner `root:root` and mode `0600`, then grant
+read access only to the agent service account through an ACL:
 
 ```bash
 read -r -s -p "Agent API key: " API_KEY
@@ -138,7 +168,8 @@ unset API_KEY
 sudo -A setfacl -m u:pinglow-agent:r /etc/pinglow-agent/api-key
 ```
 
-Do not put the key in the YAML file or command-line arguments. The ACL keeps the key unavailable to Check subprocesses.
+Do not put the key in the YAML file or command-line arguments. The ACL keeps
+the key unavailable to Check subprocesses.
 
 Example `/etc/pinglow-agent/agent.yaml`:
 
@@ -155,7 +186,8 @@ executionTimeoutSeconds: 120
 
 ##### Start and check the service
 
-Use the systemd unit from the release archive, review it for your distribution, then enable it:
+Use the systemd unit from the release archive, review it for your distribution,
+and enable it:
 
 ```bash
 sudo -A systemctl daemon-reload
@@ -165,7 +197,10 @@ sudo -A journalctl -u pinglow-agent -f
 
 #### 4. Linux runtime and security requirements
 
-For the Linux installation, use the HTTPS controller URL reachable from this host, and allow only the exact Check names approved for it. Each Check must also use `runOn: agent/<target>`, where `<target>` is listed in this agent's `ApiKeyBinding`.
+For the Linux installation, use an HTTPS controller URL reachable from this
+host and allow only the exact Check names approved for it. Each Check must also
+use `runOn: agent/<target>`, where `<target>` is listed in the agent's
+`ApiKeyBinding`.
 
 Keep `dropPrivileges` enabled in service deployments. Each script Check runs
 as the dedicated `pinglow-check` account, separate from `pinglow-agent`.
@@ -184,7 +219,7 @@ archive.
 ### Method 2: Container with pre-generated credentials
 
 The container is an alternative installation method, not an exact equivalent
-of the Linux systemd service. It needs additional review for filesystem,
+of the Linux systemd service. It requires additional review of filesystem,
 network, and privilege isolation.
 
 Create the binding using the common setup above. For example:
@@ -214,13 +249,13 @@ executionTimeoutSeconds: 120
 dropPrivileges: false
 ```
 
-The usual Secret key is `API_KEY`. Mount it as a file rather than passing it as
-a command-line argument or environment variable.
+The usual Secret key is `API_KEY`. Mount it as a file instead of passing it
+through a command-line argument or environment variable.
 
 `dropPrivileges: false` is suitable only for controlled development or a
-runtime whose Check isolation is separately designed and tested. It is not
-equivalent to the Linux systemd setuid/ACL sandbox. In particular, do not
-enable scripts in a container that lacks a reviewed privilege-drop/sandbox
+runtime whose Check isolation has been designed and tested separately. It is
+not equivalent to the Linux systemd setuid/ACL sandbox. In particular, do not
+enable scripts in a container that lacks a reviewed privilege-drop and sandbox
 design.
 
 The container also needs:
@@ -232,8 +267,8 @@ The container also needs:
 - read-only host proc/fs mounts for host collectors; and
 - `pinglow-check-launcher` if script execution is enabled.
 
-The API-key Secret is mounted into the agent container only; Kubernetes RBAC
-should not grant the agent pod read access to unrelated Secrets.
+Mount the API-key Secret into the agent container only. Kubernetes RBAC should
+not grant the agent pod read access to unrelated Secrets.
 
 ## Central updates
 
@@ -267,33 +302,32 @@ rule, after which later updates can be queued from the controller.
 
 The update helper targets Linux distributions that use systemd and sudo,
 including Debian/Ubuntu, Fedora/RHEL-family, Arch Linux, and openSUSE.
-Local SELinux, AppArmor, or sudo policies can still prevent it from running.
-If that happens, continue using the manual release-installation procedure.
-Non-systemd distributions should use their native service and package
-management or the manual installation procedure.
+Local SELinux, AppArmor, and sudo policies can still prevent the helper from
+running. If that happens, continue using the manual release-installation
+procedure. Non-systemd distributions should use their native service and
+package management or the manual installation procedure.
 
 :::note
-Central updates require an agent running **Pinglow agent 0.21.0 or later**.
-The 0.21.0 release is the first release to include controller polling for
-central update jobs and the privileged update helper. Before an older agent
-can receive updates from the controller, upgrade it manually once with the
-0.21.0 installer.
+Central updates require **Pinglow agent 0.21.0 or later**. That release
+introduces controller polling for central update jobs and the privileged
+update helper. Before an older agent can receive updates from the controller,
+upgrade it manually once with the 0.21.0 installer.
 :::
 
 ## Exposure of the enrollment endpoint
 
-`POST /agent/enroll` is only meant for node agents running in the cluster. It takes
-a ServiceAccount token instead of an API key, and each call makes the controller
-query the Kubernetes API. If you publish the controller through an ingress or
-gateway, block this path there (`/agent/enroll`, including any prefix your proxy
-adds) and keep `nodeMonitoring.controllerUrl` pointing at an internal address.
-The chart does not create an ingress, so it cannot enforce this for you.
+`POST /agent/enroll` is intended only for node agents running in the cluster.
+It accepts a ServiceAccount token instead of an API key, and every call makes
+the controller query the Kubernetes API. If you publish the controller through
+an ingress or gateway, block this path, including any proxy-added prefix, and
+keep `nodeMonitoring.controllerUrl` pointed at an internal address. The chart
+does not create an ingress, so it cannot enforce this restriction.
 
 ## Controller certificates from a private CA
 
-Set `extraCaCertFile` in the agent configuration to a PEM file holding the CA
-certificate. It is trusted in addition to the system store, for connections to the
-controller only, and must be readable by the agent's user:
+Set `extraCaCertFile` in the agent configuration to a PEM file containing the
+CA certificate. It is trusted in addition to the system store for controller
+connections only. The agent user must be able to read it:
 
 ```yaml
 extraCaCertFile: /etc/pinglow-agent/ca.crt
