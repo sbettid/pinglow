@@ -2550,6 +2550,7 @@ dependencies = [
  "rocket",
  "rustfmt",
  "schemars",
+ "semver 1.0.27",
  "serde",
  "serde_json",
  "thiserror 2.0.30",
