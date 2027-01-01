@@ -8,6 +8,19 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
 
 The agent is a Linux service that connects outbound to Pinglow's controller using HTTPS long-polling. It does not connect to Redis or TimescaleDB. To reach a remote host, expose the controller API through a private VPN or an operator-managed HTTPS reverse proxy.
 
+## Central updates
+
+Connected Linux service agents appear in the frontend's **Agents** panel. An
+operator can queue a release tag for an agent; the agent polls the controller
+periodically, downloads that release from GitHub, verifies the release
+checksum, installs it, and restarts the systemd service. Container agents are
+shown for visibility but must be updated by their container platform.
+
+The bundled Linux installer installs the narrow privileged update helper and
+the matching `sudoers` rule used by the agent. Updating an older installation
+requires running the installer from the new release once before central
+updates can be used.
+
 ## Create an agent identity
 
 Create a separate `ApiKeyBinding` for each installed agent. Pinglow creates the API-key Secret (by default `<binding-name>-api-key`, with an `API_KEY` key). Agent-scoped keys can only use the agent endpoints and cannot be used as operator API keys.

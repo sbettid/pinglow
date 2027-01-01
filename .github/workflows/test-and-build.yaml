@@ -419,6 +419,7 @@ jobs:
             cp "release-assets/agent/$arch/pinglow-check-launcher" "$stage/"
             cp src/pinglow-agent/agent.example.yaml "$stage/agent.example.yaml"
             cp src/pinglow-agent/install-agent.sh "$stage/"
+            cp src/pinglow-agent/pinglow-agent-update "$stage/"
             cp docs/static/downloads/pinglow-agent.service "$stage/"
             cp docs/docs/deployment/agent.md "$stage/INSTALL.md"
             tar -C "$stage" -czf "release-assets/packages/pinglow-agent-${VERSION}-linux-${arch}.tar.gz" .

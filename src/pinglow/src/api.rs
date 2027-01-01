@@ -117,7 +117,11 @@ fn build_rocket(
                 schedule_now,
                 auth::agent_enroll,
                 agent_next_job,
-                agent_submit_result
+                agent_submit_result,
+                agent_report_status,
+                agent_next_update,
+                list_agents,
+                enqueue_agent_update
             ],
         )
 }
@@ -147,6 +151,209 @@ struct AgentResultPayload {
     output: String,
     status: CheckResultStatus,
     timestamp: DateTime<Utc>,
+}
+
+const AGENT_HEARTBEAT_PREFIX: &str = "pinglow:agent-heartbeat:";
+const AGENT_UPDATE_PREFIX: &str = "pinglow:agent-update:";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentStatusPayload {
+    agent_id: String,
+    version: String,
+    container: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentStatus {
+    binding: String,
+    agent_id: String,
+    version: String,
+    container: bool,
+    targets: Vec<String>,
+    last_seen: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentUpdate {
+    version: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentUpdatePayload {
+    version: String,
+}
+
+#[post("/agent/status", data = "<payload>")]
+async fn agent_report_status(
+    agent: AgentApiKey,
+    state: &State<AgentGatewayState>,
+    payload: Json<AgentStatusPayload>,
+) -> Result<Status, Status> {
+    if agent.node_name.is_some() {
+        return Err(Status::Forbidden);
+    }
+    let status = AgentStatus {
+        binding: agent.binding,
+        agent_id: payload.agent_id.clone(),
+        version: payload.version.clone(),
+        container: payload.container,
+        targets: agent.targets,
+        last_seen: Utc::now(),
+    };
+    let mut connection = state
+        .redis
+        .get_multiplexed_async_connection()
+        .await
+        .map_err(|_| Status::ServiceUnavailable)?;
+    redis::cmd("SET")
+        .arg(format!("{AGENT_HEARTBEAT_PREFIX}{}", status.binding))
+        .arg(serde_json::to_string(&status).map_err(|_| Status::InternalServerError)?)
+        .arg("EX")
+        .arg(120)
+        .query_async::<()>(&mut connection)
+        .await
+        .map_err(|_| Status::ServiceUnavailable)?;
+    Ok(Status::NoContent)
+}
+
+#[get("/agent/update")]
+async fn agent_next_update(
+    agent: AgentApiKey,
+    state: &State<AgentGatewayState>,
+) -> Result<Json<AgentUpdate>, Status> {
+    if agent.node_name.is_some() {
+        return Err(Status::Forbidden);
+    }
+    let mut connection = state
+        .redis
+        .get_multiplexed_async_connection()
+        .await
+        .map_err(|_| Status::ServiceUnavailable)?;
+    let stream = format!("{AGENT_UPDATE_PREFIX}{}", agent.binding);
+    let update: RedisValue = redis::cmd("XREVRANGE")
+        .arg(&stream)
+        .arg("+")
+        .arg("-")
+        .arg("COUNT")
+        .arg(1)
+        .query_async(&mut connection)
+        .await
+        .map_err(|_| Status::ServiceUnavailable)?;
+    let RedisValue::Array(entries) = update else {
+        return Err(Status::ServiceUnavailable);
+    };
+    let Some(RedisValue::Array(entry)) = entries.first() else {
+        return Err(Status::NoContent);
+    };
+    let Some(RedisValue::BulkString(id)) = entry.first() else {
+        return Err(Status::ServiceUnavailable);
+    };
+    let version = entry
+        .get(1)
+        .and_then(|fields| parse_update_fields(fields))
+        .ok_or(Status::ServiceUnavailable)?;
+    redis::cmd("XDEL")
+        .arg(&stream)
+        .arg(id)
+        .query_async::<()>(&mut connection)
+        .await
+        .map_err(|_| Status::ServiceUnavailable)?;
+    Ok(Json(AgentUpdate { version }))
+}
+
+fn parse_update_fields(value: &RedisValue) -> Option<String> {
+    let RedisValue::Array(fields) = value else {
+        return None;
+    };
+    fields
+        .chunks_exact(2)
+        .find_map(|pair| match (&pair[0], &pair[1]) {
+            (RedisValue::BulkString(key), RedisValue::BulkString(value)) if key == b"version" => {
+                String::from_utf8(value.clone()).ok()
+            }
+            _ => None,
+        })
+}
+
+#[get("/agents")]
+async fn list_agents(
+    _operator: Operator,
+    state: &State<AgentGatewayState>,
+) -> Result<Json<Vec<AgentStatus>>, Status> {
+    let mut connection = state
+        .redis
+        .get_multiplexed_async_connection()
+        .await
+        .map_err(|_| Status::ServiceUnavailable)?;
+    let mut cursor = 0;
+    let mut keys = Vec::new();
+    loop {
+        let (next, page): (u64, Vec<String>) = redis::cmd("SCAN")
+            .arg(cursor)
+            .arg("MATCH")
+            .arg(format!("{AGENT_HEARTBEAT_PREFIX}*"))
+            .arg("COUNT")
+            .arg(100)
+            .query_async(&mut connection)
+            .await
+            .map_err(|_| Status::ServiceUnavailable)?;
+        keys.extend(page);
+        cursor = next;
+        if cursor == 0 {
+            break;
+        }
+    }
+    let mut agents = Vec::new();
+    for key in keys {
+        let payload: Option<String> = redis::cmd("GET")
+            .arg(key)
+            .query_async(&mut connection)
+            .await
+            .map_err(|_| Status::ServiceUnavailable)?;
+        if let Some(payload) = payload {
+            if let Ok(agent) = serde_json::from_str::<AgentStatus>(&payload) {
+                agents.push(agent);
+            }
+        }
+    }
+    agents.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+    Ok(Json(agents))
+}
+
+#[post("/agents/<binding>/update", data = "<payload>")]
+async fn enqueue_agent_update(
+    _operator: Operator,
+    state: &State<AgentGatewayState>,
+    binding: &str,
+    payload: Json<AgentUpdatePayload>,
+) -> Result<Status, Status> {
+    if payload.version.is_empty()
+        || payload.version.len() > 64
+        || !payload
+            .version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err(Status::BadRequest);
+    }
+    let mut connection = state
+        .redis
+        .get_multiplexed_async_connection()
+        .await
+        .map_err(|_| Status::ServiceUnavailable)?;
+    redis::cmd("XADD")
+        .arg(format!("{AGENT_UPDATE_PREFIX}{binding}"))
+        .arg("*")
+        .arg("version")
+        .arg(&payload.version)
+        .query_async::<()>(&mut connection)
+        .await
+        .map_err(|_| Status::ServiceUnavailable)?;
+    Ok(Status::Accepted)
 }
 
 #[post("/agent/jobs/next")]
@@ -1299,6 +1506,32 @@ mod tests {
     use super::*;
     use crate::auth::CheckGroupAccess;
     use pinglow_common::CheckResultStatus;
+
+    fn valid_update_version(version: &str) -> bool {
+        !version.is_empty()
+            && version.len() <= 64
+            && version
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    }
+
+    #[test]
+    fn agent_update_versions_are_safely_constrained() {
+        assert!(valid_update_version("v0.21.0"));
+        assert!(valid_update_version("0.21.0-beta_1"));
+        assert!(!valid_update_version(""));
+        assert!(!valid_update_version("../v0.21.0"));
+        assert!(!valid_update_version("v0.21.0;rm"));
+    }
+
+    #[test]
+    fn update_stream_fields_yield_the_target_version() {
+        let fields = RedisValue::Array(vec![
+            RedisValue::BulkString(b"version".to_vec()),
+            RedisValue::BulkString(b"v0.21.0".to_vec()),
+        ]);
+        assert_eq!(parse_update_fields(&fields).as_deref(), Some("v0.21.0"));
+    }
 
     #[test]
     fn agent_results_must_name_an_authorized_target() {
